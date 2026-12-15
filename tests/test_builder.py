@@ -7,11 +7,12 @@ These tests use the eager Celery app so we can check the *runtime* behaviour
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import pytest
 
-from celeryflow import FlowBuilder
+from celeryflow import CeleryFlow, FlowBuilder
 from celeryflow.exceptions import FlowDefinitionError
 
 
@@ -274,3 +275,94 @@ class TestFromJson:
             "flows": json.loads(cfg.read_text())["flows"],
         })
         assert "TestFlow" in eager_app.tasks
+
+
+# ---------------------------------------------------------------------------
+# flow names that are already taken
+
+
+def _one_step_flow(name, step):
+    return {"main-flows": [{"name": name, "flows": [{"task": step}]}]}
+
+
+OUR_WARNING = "already registered on this app"
+
+
+def _ours(caught):
+    return [w for w in caught if OUR_WARNING in str(w.message)]
+
+
+class TestDuplicateFlowName:
+    def test_warns_once_and_the_new_flow_wins(self, eager_app, order_tasks):
+        FlowBuilder.from_dict(eager_app, _one_step_flow("DuplicateFlow", "order.task_a"))
+
+        with pytest.warns(UserWarning) as caught:
+            FlowBuilder.from_dict(eager_app, _one_step_flow("DuplicateFlow", "order.task_b"))
+
+        # Only one: Celery 5.7+ has its own duplicate warning, and users
+        # shouldn't get both.
+        assert len(caught) == 1
+        assert "'DuplicateFlow'" in str(caught[0].message)
+        assert eager_app.execute_flow("DuplicateFlow", {}).get() == {"b_ran": True}
+
+    def test_warning_points_at_the_caller(self, eager_app):
+        FlowBuilder.from_dict(eager_app, _one_step_flow("WhereFlow", "order.task_a"))
+
+        with pytest.warns(UserWarning, match=OUR_WARNING) as caught:
+            FlowBuilder.from_dict(eager_app, _one_step_flow("WhereFlow", "order.task_b"))
+
+        assert caught[0].filename == __file__
+
+    def test_warns_for_a_duplicate_inside_one_config(self, eager_app):
+        config = {
+            "main-flows": [
+                {"name": "SameConfigFlow", "flows": [{"task": "order.task_a"}]},
+                {"name": "SameConfigFlow", "flows": [{"task": "order.task_b"}]},
+            ],
+        }
+        with pytest.warns(UserWarning, match="SameConfigFlow") as caught:
+            FlowBuilder.from_dict(eager_app, config)
+
+        assert len(_ours(caught)) == 1
+
+    def test_warns_when_the_name_belongs_to_a_plain_task(self, eager_app, order_tasks):
+        with pytest.warns(UserWarning) as caught:
+            FlowBuilder.from_dict(eager_app, _one_step_flow("order.task_a", "order.task_b"))
+
+        # Celery 5.7+ also warns about some duplicates, so check for ours.
+        ours = _ours(caught)
+        assert len(ours) == 1
+        assert "'order.task_a'" in str(ours[0].message)
+        assert eager_app.execute_flow("order.task_a", {}).get() == {"b_ran": True}
+
+    def test_same_name_on_two_apps_is_not_a_duplicate(self):
+        first, second = CeleryFlow("first"), CeleryFlow("second")
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            FlowBuilder.from_dict(first, _one_step_flow("TwoAppsFlow", "order.task_a"))
+            FlowBuilder.from_dict(second, _one_step_flow("TwoAppsFlow", "order.task_b"))
+
+        assert not [w for w in caught if "TwoAppsFlow" in str(w.message)]
+        assert [s.task for s in first.tasks["TwoAppsFlow"].task_list] == ["order.task_a"]
+        assert [s.task for s in second.tasks["TwoAppsFlow"].task_list] == ["order.task_b"]
+
+
+class TestFlowsStayOnTheirApp:
+    def test_a_later_app_does_not_get_the_flow(self):
+        first = CeleryFlow("first")
+        FlowBuilder.from_dict(first, _one_step_flow("OnlyOnFirst", "order.task_a"))
+
+        assert "OnlyOnFirst" not in CeleryFlow("later").tasks
+
+    def test_a_flow_does_not_replace_another_apps_plain_task(self):
+        first = CeleryFlow("first")
+        FlowBuilder.from_dict(first, _one_step_flow("order.shadowed", "order.task_a"))
+
+        later = CeleryFlow("later")
+
+        @later.task(name="order.shadowed")
+        def shadowed():
+            return "plain"
+
+        assert later.tasks["order.shadowed"].run() == "plain"

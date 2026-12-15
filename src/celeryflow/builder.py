@@ -22,6 +22,8 @@ from __future__ import annotations
 import glob
 import importlib
 import json
+import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -194,9 +196,7 @@ class FlowBuilder:
                 tasks.extend(self._flow_map[ref])
             else:
                 raise FlowDefinitionError(f"flow {name!r} has invalid step: {item!r}")
-        entry_run = _build_entry_task()
-        attrs = {"name": name, "run": entry_run, "task_list": tasks}
-        self._register_task(app, attrs, EventTask)
+        self._register_flow(app, name, tasks)
 
     @staticmethod
     def _parse_work_flows(work_flows: list[dict[str, Any]]) -> dict[str, list[Any]]:
@@ -226,20 +226,47 @@ class FlowBuilder:
                 importlib.import_module(mod)
 
     @staticmethod
-    def _register_task(app: Celery, attributes: dict[str, Any], base_task: type[Task]) -> Task:
-        # ``app.register_task`` (not ``app.tasks.register``) calls ``task.bind(app)``,
-        # which sets up the per-task ``request_stack`` the worker tracer expects.
-        # Without it, the registered entry task crashes the worker boot with
-        # ``AttributeError: 'NoneType' object has no attribute 'push'``.
-        task = type("FlowEntryTask", (base_task,), attributes)()
-        return app.register_task(task)
+    def _register_flow(app: Celery, name: str, steps: list[Any]) -> Task:
+        """Register the entry task for flow ``name``, replacing what has that name."""
+        if name in app.tasks:
+            warnings.warn(
+                f"Flow {name!r} uses a name that is already registered on this app. "
+                "The new flow replaces the earlier one. Give each flow a unique name.",
+                UserWarning,
+                stacklevel=_outside_stacklevel(),
+            )
+        flows = getattr(app, "_celeryflow_flows", None)
+        if flows is not None:
+            flows[name] = steps
+        return FlowBuilder._add_entry_task(app, name, steps)
+
+    @staticmethod
+    def _add_entry_task(app: Celery, name: str, steps: list[Any]) -> Task:
+        # ``shared=False`` keeps the flow on this app only. With ``shared=True``
+        # Celery would add it to every app it sets up later in the process,
+        # where it could replace another app's task of the same name.
+        if name in app.tasks:
+            app.tasks.unregister(name)
+        return app.task(
+            name=name, base=EventTask, bind=True, shared=False, lazy=False, task_list=steps
+        )(_build_entry_task())
+
+
+def _outside_stacklevel() -> int:
+    """``stacklevel`` that makes a warning point at the first caller outside celeryflow."""
+    frame = sys._getframe(1)
+    level = 1
+    while frame is not None and frame.f_globals.get("__name__", "").split(".")[0] == "celeryflow":
+        frame = frame.f_back
+        level += 1
+    return level
 
 
 def _build_entry_task():
     """Factory for the runtime entry-task ``run`` method.
 
     Captured here as a closure so it has access to the resolved ``task_list``
-    via ``self`` (the registered FlowEntryTask sets ``task_list`` as a class
+    via ``self`` (``FlowBuilder._register_flow`` sets ``task_list`` as a class
     attribute).
 
     The body of the flow is spliced in with Celery's public ``Task.replace``:
