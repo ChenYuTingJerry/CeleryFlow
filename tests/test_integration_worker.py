@@ -43,7 +43,7 @@ def test_worker_boots_and_runs_with_flow_registered(worker_broker: tuple[str, st
     def leaf(payload):
         return {"ran": True}
 
-    # Registering the flow puts a FlowEntryTask into app.tasks. On the buggy
+    # Registering the flow puts its entry task into app.tasks. On the buggy
     # code this entry task is unbound and poisons the worker's tracer build.
     FlowBuilder.from_dict(
         app,
