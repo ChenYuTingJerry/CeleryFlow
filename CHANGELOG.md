@@ -17,6 +17,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Celery rebuilds a stored exception with `cls(*args)`, which failed and
   fell back to a parent class. `args` now holds the constructor arguments
   and the message comes from `__str__`. `str(exc)` is unchanged.
+- Flows now run on a worker that starts pool processes with spawn (the
+  default on macOS since billiard 4.3), on Celery 5.7 or newer (#22). A
+  spawned process gets the app by unpickling it. `CeleryFlow` couldn't be
+  pickled, so the worker never started, and the rebuilt app had no flows,
+  so calling one would have failed with `NotRegistered`. A `CeleryFlow` app
+  now takes its flows along when it's pickled. Flows built on a plain
+  `Celery` app are still missing under spawn. Older Celery versions can't
+  run any task in a spawned process with billiard 4.3. Linux uses fork by
+  default and was not affected.
+
+### Changed
+
+- Registering a flow under a name that is already taken on the same app now
+  gives a `UserWarning`. The new flow still replaces the earlier one, as
+  before. If you run with warnings as errors (`-W error`, or pytest
+  `filterwarnings = error`), this now raises.
 
 ## [0.2.0] - 2026-07-21
 
