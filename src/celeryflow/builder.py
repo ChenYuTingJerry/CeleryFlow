@@ -254,6 +254,7 @@ class FlowBuilder:
 
 def _outside_stacklevel() -> int:
     """``stacklevel`` that makes a warning point at the first caller outside celeryflow."""
+    # Python 3.12+: use warnings.warn(skip_file_prefixes=...) instead (#28).
     frame = sys._getframe(1)
     level = 1
     while frame is not None and frame.f_globals.get("__name__", "").split(".")[0] == "celeryflow":
