@@ -64,11 +64,13 @@ class CeleryFlow(Celery):
         return super().gen_task_name(name, module)
 
     def execute_flow(self, flow_name: str, payload: Any) -> Any:
-        """Run a registered flow synchronously against ``payload``.
+        """Run a registered flow in this process against ``payload``.
 
-        Requires either ``task_always_eager=True`` in the Celery config, or a
-        running worker connected to the configured broker. Returns the final
-        result of the chain.
+        Each step runs inline with ``apply()``. No worker and no broker are
+        needed, and ``task_always_eager`` doesn't matter. A step whose
+        condition doesn't match raises :class:`~celeryflow.exceptions.ConditionFailed`
+        here, and that step and the ones after it don't run. Returns the
+        result of the last step.
         """
         task = self.tasks[flow_name]
         steps = list(task.task_list)
