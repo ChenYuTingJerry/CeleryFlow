@@ -122,16 +122,7 @@ class EventTask(FlowTask):
         shadow: str | None = None,
         **options: Any,
     ) -> Any:
-        condition = options.pop("condition", None)
-        if condition:
-            payload = (args or (None,))[0]
-            if isinstance(payload, dict):
-                # evaluate all clauses; the first failing clause raises
-                for field, statements in condition.items():
-                    if field in payload and not check_conditions(
-                        {field: payload[field]}, {field: statements}
-                    ):
-                        raise ConditionFailed(field, payload[field], statements)
+        _check_condition(args, options.pop("condition", None))
         return super().apply_async(
             args=args,
             kwargs=kwargs,
@@ -142,6 +133,17 @@ class EventTask(FlowTask):
             shadow=shadow,
             **options,
         )
+
+    def apply(  # type: ignore[override]
+        self,
+        args: tuple | list | None = None,
+        kwargs: dict | None = None,
+        **options: Any,
+    ) -> Any:
+        # chain(...).apply() and execute_flow() run each step through apply(),
+        # never apply_async(), so the gate has to live here too (#16).
+        _check_condition(args, options.pop("condition", None))
+        return super().apply(args=args, kwargs=kwargs, **options)
 
     def on_success(self, retval: Any, task_id: str, args: tuple, kwargs: dict) -> None:
         payload = _extract_payload(args, kwargs)
@@ -168,3 +170,20 @@ class EventTask(FlowTask):
             except (TypeError, ValueError):
                 extra[k] = repr(v)
         getattr(self.logger, level)(message, extra=extra)
+
+
+def _check_condition(args: tuple | list | None, condition: dict[str, Any] | None) -> None:
+    """Raise :class:`ConditionFailed` if ``condition`` doesn't match the payload.
+
+    The payload is ``args[0]``. A field missing from the payload counts as
+    passing. Shared by ``EventTask.apply_async`` and ``EventTask.apply``.
+    """
+    if not condition:
+        return
+    payload = (args or (None,))[0]
+    if not isinstance(payload, dict):
+        return
+    # evaluate all clauses; the first failing clause raises
+    for field, statements in condition.items():
+        if field in payload and not check_conditions({field: payload[field]}, {field: statements}):
+            raise ConditionFailed(field, payload[field], statements)

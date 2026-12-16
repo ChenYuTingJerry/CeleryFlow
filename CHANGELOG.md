@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Celery` app are still missing under spawn. Older Celery versions can't
   run any task in a spawned process with billiard 4.3. Linux uses fork by
   default and was not affected.
+- `app.execute_flow()` now checks conditions (#16). It runs each step in
+  this process with `apply()`, and the check only ran in `apply_async()`,
+  so a gated step always ran. A condition that doesn't match now raises
+  `ConditionFailed` from `execute_flow()`, and that step and the ones after
+  it don't run. The same check covers `EventTask.apply()` and
+  `chain(...).apply()`. The `execute_flow()` docstring said it needed
+  `task_always_eager` or a worker; it needs neither.
 
 ### Changed
 
