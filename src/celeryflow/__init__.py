@@ -4,7 +4,7 @@ Public API:
 
     from celeryflow import CeleryFlow, FlowBuilder, FlowTask, EventTask
     from celeryflow.conditions import check_conditions, register_operator
-    from celeryflow.exceptions import CeleryFlowError, ConditionFailed
+    from celeryflow.exceptions import CeleryFlowError, ConditionFailed, ConditionHeaderError
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ __all__ = [
     "FlowTask",
     "CeleryFlowError",
     "ConditionFailed",
+    "ConditionHeaderError",
 ]
 
 try:
@@ -31,5 +32,5 @@ except PackageNotFoundError:
 
 from celeryflow.app import CeleryFlow
 from celeryflow.builder import FlowBuilder
-from celeryflow.exceptions import CeleryFlowError, ConditionFailed
+from celeryflow.exceptions import CeleryFlowError, ConditionFailed, ConditionHeaderError
 from celeryflow.tasks import EventTask, FlowTask

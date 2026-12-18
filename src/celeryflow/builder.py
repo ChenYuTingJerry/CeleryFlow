@@ -29,7 +29,8 @@ from typing import Any
 
 from celery import Celery, Task, chain, signature
 
-from celeryflow.exceptions import FlowDefinitionError
+from celeryflow._header import HEADER, encode_condition
+from celeryflow.exceptions import ConditionHeaderError, FlowDefinitionError
 from celeryflow.tasks import EventTask
 
 
@@ -294,13 +295,54 @@ def _build_entry_task():
         # Clone so the shared task_list signatures are never mutated across
         # invocations. Feed the incoming payload into the first step, mirroring
         # execute_flow's chain(*steps).apply(args=(payload,)).
-        steps = [step.clone() for step in self.task_list]
+        steps = [_put_condition_in_header(self.app, step.clone()) for step in self.task_list]
         if not steps:
             return payload
         steps[0] = steps[0].clone(args=(payload,))
         return self.replace(chain(*steps))
 
     return entry_run
+
+
+def _put_condition_in_header(app: Celery, step: Any) -> Any:
+    """Add a step's ``condition`` to its condition header (#32).
+
+    The header rides with the step in the chain to every later hop, so the
+    worker that receives the step can check it, whoever sends it. It is
+    encoded with the serializer of the step's message body: the task's own
+    when it is registered here, the app's otherwise.
+
+    The step keeps the ``condition`` option too, so a 0.2.0 worker that
+    sends the step during a rolling upgrade still checks it. A sender that
+    reads the header takes both off. The old option goes away in 0.3.0.
+
+    If that serializer can't encode the condition and the task is registered
+    here, the step keeps only the ``condition`` option, as in 0.2.0. That
+    works when this app sends the step itself (the first step). For a later
+    step the option rides in the message body of the steps before it, the
+    same serializer can't encode it there either, and dispatch fails with
+    kombu's ``EncodeError``. If the task isn't registered here, nothing could
+    check it, so this raises :class:`ConditionHeaderError` instead.
+    """
+    condition = step.options.get("condition")
+    if not condition:
+        return step
+    task = app.tasks.get(step.task)
+    serializer = task.serializer if task is not None else app.conf.task_serializer
+    try:
+        value = encode_condition(condition, serializer)
+    except ConditionHeaderError as exc:
+        if task is not None:
+            return step
+        raise ConditionHeaderError(
+            f"step {step.task!r} runs on another app, and its condition can't be sent "
+            f"there: {exc}. Use values the serializer can carry (for json: a list "
+            "instead of a set, an Enum's value instead of the Enum)."
+        ) from exc
+    options = dict(step.options)
+    options["headers"] = {**(options.get("headers") or {}), HEADER: value}
+    step["options"] = options
+    return step
 
 
 def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
