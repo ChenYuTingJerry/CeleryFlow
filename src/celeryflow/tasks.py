@@ -22,6 +22,7 @@ from typing import Any
 
 from celery import Task
 
+from celeryflow._header import decode_condition, received_condition, take_condition
 from celeryflow.conditions import check_conditions
 from celeryflow.encoding import CeleryFlowJSONEncoder
 from celeryflow.exceptions import ConditionFailed
@@ -75,11 +76,19 @@ class EventTask(FlowTask):
     startup); each subclass / task instance can override by assigning to its
     own ``logger`` attribute.
 
-    Condition gating: when ``apply_async`` is called with an ``options['condition']``
-    mapping (typically set by the FlowBuilder from the flow definition), the
-    payload is evaluated against it before the task is actually queued. A
-    failing condition raises :class:`celeryflow.exceptions.ConditionFailed`,
-    which the caller may catch to "skip" the task while continuing the chain.
+    Condition gating: a step's condition comes from the flow definition. The
+    worker that opens the flow puts it in the step's ``celeryflow_condition``
+    header. It is checked in two places, and a failing condition raises
+    :class:`celeryflow.exceptions.ConditionFailed`, so the step and the steps
+    after it don't run:
+
+    * the sender, in ``apply_async`` / ``apply``, when it has the task
+      registered. The header is taken off, so the step isn't checked twice.
+    * the receiver, in ``__call__``, before the task body. This covers a sender
+      that doesn't know the task, for example a step owned by another app
+      (#32).
+
+    The old ``condition`` dispatch option is still read by the sender.
     """
 
     abstract = True
@@ -108,6 +117,11 @@ class EventTask(FlowTask):
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         payload = _extract_payload(args, kwargs)
+        # Check before Task.__call__, which pushes a new request context.
+        value = received_condition(self.request)
+        if value is not None:
+            condition = decode_condition(value, self.app.conf.accept_content)
+            _check_condition((payload,), condition)
         self._log("debug", f"{self.description} Start", payload, input=payload)
         return super().__call__(*args, **kwargs)
 
@@ -122,7 +136,7 @@ class EventTask(FlowTask):
         shadow: str | None = None,
         **options: Any,
     ) -> Any:
-        _check_condition(args, options.pop("condition", None))
+        _check_condition(args, take_condition(options, self.app.conf.accept_content))
         return super().apply_async(
             args=args,
             kwargs=kwargs,
@@ -142,7 +156,7 @@ class EventTask(FlowTask):
     ) -> Any:
         # chain(...).apply() and execute_flow() run each step through apply(),
         # never apply_async(), so the gate has to live here too (#16).
-        _check_condition(args, options.pop("condition", None))
+        _check_condition(args, take_condition(options, self.app.conf.accept_content))
         return super().apply(args=args, kwargs=kwargs, **options)
 
     def on_success(self, retval: Any, task_id: str, args: tuple, kwargs: dict) -> None:

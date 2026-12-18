@@ -33,6 +33,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it don't run. The same check covers `EventTask.apply()` and
   `chain(...).apply()`. The `execute_flow()` docstring said it needed
   `task_always_eager` or a worker; it needs neither.
+- A step's condition is now checked when the worker that sends the step
+  doesn't have its task registered (#32). This is the normal case when a
+  flow calls a task or flow owned by another app, served by its own worker,
+  and for the step after such a step. Celery then sends the step by name
+  with `send_task`, which skips `EventTask.apply_async`, so the step ran
+  with no check and no error. The worker that opens a flow now puts each
+  step's condition in a `celeryflow_condition` message header, encoded with
+  the step's serializer, and the receiving `EventTask` checks it before the
+  task body. The receiver reads the header only in a format its
+  `accept_content` allows. The sender still checks the condition when it
+  knows the task, as before. The step also keeps the old `condition`
+  option, so a 0.2.0 worker that sends it during a rolling upgrade still
+  checks it. A 0.2.0 worker that receives a step from a sender that doesn't
+  know the task still skips the condition: upgrade every worker to get the
+  fix. The old option will be removed in 0.3.0.
+
+### Added
+
+- `ConditionHeaderError` (a `CeleryFlowError`). It is raised when a step's
+  condition can't go to another app's worker: the serializer can't encode
+  it (with the default `json` serializer, for example a `set` or an
+  `Enum`), or the receiving worker can't read it. Before #32 such a
+  condition was not checked at all on that path. A condition on a step
+  that this app has registered and can't encode is still checked by this
+  app when it sends the step.
 
 ### Changed
 
