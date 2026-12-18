@@ -194,3 +194,29 @@ def test_an_unencodable_condition_on_another_apps_step_fails_closed(eager_app):
     step = signature("other_app.step", options={"condition": {"c": {"$in": {"red"}}}})
     with pytest.raises(ConditionHeaderError, match="other_app.step"):
         _put_condition_in_header(eager_app, step)
+
+
+# ---------------------------------------------------------------------------
+# retry
+
+
+def test_a_retry_drops_only_this_steps_condition_header(gated):
+    from celery.app.task import Context
+
+    request = Context(
+        id="t1", args=({"sn": "9999"},), kwargs={}, retries=0,
+        headers={HEADER: encode_condition(GATE, "json"), "trace": "abc"},
+    )
+    sig = gated.signature_from_request(request, retries=1)
+    assert sig.options["headers"] == {"trace": "abc"}
+    assert request.headers[HEADER]  # the request itself isn't changed
+
+
+def test_a_retry_with_only_the_condition_header_has_no_headers(gated):
+    from celery.app.task import Context
+
+    request = Context(
+        id="t1", args=({"sn": "9999"},), kwargs={}, retries=0,
+        headers={HEADER: encode_condition(GATE, "json")},
+    )
+    assert "headers" not in gated.signature_from_request(request, retries=1).options

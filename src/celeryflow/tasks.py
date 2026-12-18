@@ -22,7 +22,7 @@ from typing import Any
 
 from celery import Task
 
-from celeryflow._header import decode_condition, received_condition, take_condition
+from celeryflow._header import HEADER, decode_condition, received_condition, take_condition
 from celeryflow.conditions import check_conditions
 from celeryflow.encoding import CeleryFlowJSONEncoder
 from celeryflow.exceptions import ConditionFailed
@@ -89,6 +89,9 @@ class EventTask(FlowTask):
       (#32).
 
     The old ``condition`` dispatch option is still read by the sender.
+
+    A retry isn't checked again: the condition is checked once, when the step
+    first starts. See :meth:`signature_from_request`.
     """
 
     abstract = True
@@ -158,6 +161,26 @@ class EventTask(FlowTask):
         # never apply_async(), so the gate has to live here too (#16).
         _check_condition(args, take_condition(options, self.app.conf.accept_content))
         return super().apply(args=args, kwargs=kwargs, **options)
+
+    def signature_from_request(self, request: Any = None, *args: Any, **kwargs: Any) -> Any:
+        """Build the signature Celery sends to retry this task, without its condition.
+
+        Celery copies the request's headers into a retry, so this step's
+        condition header would come back and be checked again, against a
+        payload that may have changed. A failing check inside ``retry`` becomes
+        ``Reject(requeue=False)`` and the caller waits forever. Celery 5.7 also
+        uses this method to retry a task after its worker was lost. Later steps
+        keep their own headers in ``request.chain``, so they're still checked.
+        """
+        sig = super().signature_from_request(request, *args, **kwargs)
+        headers = sig.options.get("headers")
+        if headers and HEADER in headers:
+            headers = {k: v for k, v in headers.items() if k != HEADER}
+            if headers:
+                sig.options["headers"] = headers
+            else:
+                del sig.options["headers"]
+        return sig
 
     def on_success(self, retval: Any, task_id: str, args: tuple, kwargs: dict) -> None:
         payload = _extract_payload(args, kwargs)

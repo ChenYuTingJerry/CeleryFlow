@@ -42,8 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   step's condition in a `celeryflow_condition` message header, encoded with
   the step's serializer, and the receiving `EventTask` checks it before the
   task body. The receiver reads the header only in a format its
-  `accept_content` allows. The sender still checks the condition when it
-  knows the task, as before. The step also keeps the old `condition`
+  `accept_content` allows. When the receiver finds that the condition
+  doesn't match, the failure is recorded on the gated step itself (it is
+  marked FAILURE and `task_failure` fires for it), not on the step before
+  it. The sender still checks the condition when it knows the task, as
+  before, and then the failure is still recorded on the task that sends
+  it: the step before it, or the flow's entry task. A retry of a step isn't
+  checked again, as before. The step also keeps the old `condition`
   option, so a 0.2.0 worker that sends it during a rolling upgrade still
   checks it. A 0.2.0 worker that receives a step from a sender that doesn't
   know the task still skips the condition: upgrade every worker to get the
@@ -55,9 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   condition can't go to another app's worker: the serializer can't encode
   it (with the default `json` serializer, for example a `set` or an
   `Enum`), or the receiving worker can't read it. Before #32 such a
-  condition was not checked at all on that path. A condition on a step
-  that this app has registered and can't encode is still checked by this
-  app when it sends the step.
+  condition was not checked at all on that path. A condition that can't be
+  encoded on a step that this app has registered works as in 0.2.0: it is
+  checked when this app sends that step, and dispatch fails with kombu's
+  `EncodeError` when the step comes later in the flow.
 
 ### Changed
 

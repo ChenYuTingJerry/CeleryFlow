@@ -78,6 +78,15 @@ FlowBuilder.from_dict(app, {"main-flows": [
     # a gated step on app B that retries once
     {"name": "GateOnRetry", "flows": [
         {"task": "a.s1"}, {"task": "b.retry", "condition": GATE}]},
+    # gated steps on app B that change the payload before they retry: the
+    # retry isn't checked again, so the flow finishes
+    {"name": "RetryNewArgs", "flows": [
+        {"task": "a.s1"}, {"task": "b.retry_args", "condition": GATE}]},
+    {"name": "RetryInPlace", "flows": [
+        {"task": "a.s1"}, {"task": "b.retry_in_place", "condition": GATE}]},
+    # a step after a retry keeps its own condition and is still checked
+    {"name": "RetryThenGate", "flows": [
+        {"task": "a.s1"}, {"task": "b.retry_args"}, {"task": "a.s3", "condition": GATE}]},
     # a condition the app's serializer (json) can't carry to app B
     {"name": "Unencodable", "flows": [
         {"task": "a.s1"}, {"task": "b.b1", "condition": {"c": {"$eq": Color.RED}}}]},
@@ -96,6 +105,21 @@ def retry_once(self, payload):
     if self.request.retries == 0:
         raise self.retry(countdown=0, max_retries=1)
     return {**payload, "trail": [*payload["trail"], "b.retry"]}
+
+
+@app.task(name="b.retry_args", base=EventTask, bind=True)
+def retry_with_new_args(self, payload):
+    if self.request.retries == 0:
+        raise self.retry(args=({**payload, "x": 2},), countdown=0, max_retries=1)
+    return {**payload, "trail": [*payload["trail"], "b.retry_args"]}
+
+
+@app.task(name="b.retry_in_place", base=EventTask, bind=True)
+def retry_after_change_in_place(self, payload):
+    if self.request.retries == 0:
+        payload["x"] = 2  # a plain retry resends request.args, which is this dict
+        raise self.retry(countdown=0, max_retries=1)
+    return {**payload, "trail": [*payload["trail"], "b.retry_in_place"]}
 """
 
 CALLER = """
@@ -107,6 +131,7 @@ CASES = [
     ("GateOnOtherApp", 1), ("GateOnOtherApp", 2),
     ("GateAfterOtherApp", 1), ("GateAfterOtherApp", 2),
     ("GateOnRetry", 1), ("GateOnRetry", 2),
+    ("RetryNewArgs", 1), ("RetryInPlace", 1), ("RetryThenGate", 1),
     ("Unencodable", None),
 ]
 out = {}
@@ -189,6 +214,24 @@ def test_condition_passes_across_apps(results: dict, flow: str, trail: list) -> 
 @pytest.mark.parametrize("flow", ["GateOnOtherApp", "GateAfterOtherApp", "GateOnRetry"])
 def test_condition_blocks_across_apps(results: dict, flow: str) -> None:
     assert results[f"{flow} x=2"] == {
+        "error": "ConditionFailed",
+        "args": ["'x'", "2", "{'$eq': 1}"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("flow", "trail"),
+    [("RetryNewArgs", ["a.s1", "b.retry_args"]), ("RetryInPlace", ["a.s1", "b.retry_in_place"])],
+)
+def test_retry_is_not_checked_again(results: dict, flow: str, trail: list) -> None:
+    # The payload no longer matches after the retry. Celery copies the headers
+    # into a retry; if the condition came along, the check would fail inside
+    # retry(), Celery would reject the message and the caller would wait forever.
+    assert results[f"{flow} x=1"] == {"trail": trail}
+
+
+def test_step_after_retry_is_still_checked(results: dict) -> None:
+    assert results["RetryThenGate x=1"] == {
         "error": "ConditionFailed",
         "args": ["'x'", "2", "{'$eq': 1}"],
     }

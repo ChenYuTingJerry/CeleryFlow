@@ -40,7 +40,9 @@ class ConditionHeaderError(CeleryFlowError):
     """Raised when a step's condition can't be sent to, or read by, another worker.
 
     A condition travels to the worker that runs the step in a message header,
-    encoded with the app's serializer. If the serializer can't encode it (for
+    encoded with the serializer of the step's message body: the step task's
+    own when the app that opens the flow has it registered, the app's
+    otherwise. If the serializer can't encode it (for
     example a ``set`` or an ``Enum`` with the default ``json`` serializer), or
     the receiving worker doesn't accept the format, the step doesn't run.
     """

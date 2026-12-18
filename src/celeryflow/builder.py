@@ -317,9 +317,12 @@ def _put_condition_in_header(app: Celery, step: Any) -> Any:
     reads the header takes both off. The old option goes away in 0.3.0.
 
     If that serializer can't encode the condition and the task is registered
-    here, the step keeps the ``condition`` option, which this app checks when
-    it sends the step, as before. If the task isn't registered here, nothing
-    could check it, so this raises :class:`ConditionHeaderError` instead.
+    here, the step keeps only the ``condition`` option, as in 0.2.0. That
+    works when this app sends the step itself (the first step). For a later
+    step the option rides in the message body of the steps before it, the
+    same serializer can't encode it there either, and dispatch fails with
+    kombu's ``EncodeError``. If the task isn't registered here, nothing could
+    check it, so this raises :class:`ConditionHeaderError` instead.
     """
     condition = step.options.get("condition")
     if not condition:
