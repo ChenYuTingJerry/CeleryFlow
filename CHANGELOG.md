@@ -53,6 +53,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks it. A 0.2.0 worker that receives a step from a sender that doesn't
   know the task still skips the condition: upgrade every worker to get the
   fix. The old option will be removed in 0.3.0.
+- Running a flow in the current process no longer skips steps without an error
+  on Celery 5.3 and 5.4 (#36). `apply()` on a flow, and `execute_flow()` on a
+  flow that contains another registered flow, sent the remaining steps to the
+  broker and returned `None`. `self.retry()` in a step run with `apply()`
+  didn't run it again either. Flows and retries on a worker process were not
+  affected. `EventTask.__call__` called `super().__call__`, which hid the real
+  request from the step. It now calls `self.run`, as Celery's docs say, unless
+  you call the task directly (`task(payload)`), which works as before. What
+  changes for you: with `task_always_eager` on Celery 5.3 and 5.4, a flow
+  started with `delay()` now fails with `RuntimeError` after its first step, as
+  it already did on 5.5 and newer. You see the error when you call `get()`, or
+  right away if `task_eager_propagates` is on. Before, every step ran and the
+  result was `None`. In tests, use `app.execute_flow()` instead. If a class
+  lists `EventTask` before another task class, the other class's `__call__` now
+  runs only when you call the task directly.
 
 ### Added
 

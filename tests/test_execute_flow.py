@@ -94,3 +94,26 @@ def test_apply_without_a_condition_still_runs(app, ran):
     result = app.tasks["order.gated"].apply(args=({"customer_type": "new"},))
 
     assert result.get() == {"customer_type": "new", "gated": True}
+
+
+def test_a_flow_inside_a_flow_runs_every_step(app, ran):
+    FlowBuilder.from_dict(app, {"main-flows": [
+        {"name": "Inner", "flows": [{"task": "order.gated"}, {"task": "order.tail"}]},
+        {"name": "Outer", "flows": [{"task": "order.head"}, {"task": "Inner"}]},
+    ]})
+
+    result = app.execute_flow("Outer", {}).get()
+
+    assert ran == ["head", "gated", "tail"]
+    assert result == {"head": True, "gated": True, "tail": True}
+
+
+def test_apply_on_a_flow_runs_every_step(app, ran):
+    FlowBuilder.from_dict(app, {"main-flows": [
+        {"name": "F", "flows": [{"task": "order.head"}, {"task": "order.tail"}]},
+    ]})
+
+    result = app.tasks["F"].apply(args=({},)).get()
+
+    assert ran == ["head", "tail"]
+    assert result == {"head": True, "tail": True}

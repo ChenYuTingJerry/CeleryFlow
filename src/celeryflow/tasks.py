@@ -120,13 +120,20 @@ class EventTask(FlowTask):
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         payload = _extract_payload(args, kwargs)
-        # Check before Task.__call__, which pushes a new request context.
         value = received_condition(self.request)
         if value is not None:
             condition = decode_condition(value, self.app.conf.accept_content)
             _check_condition((payload,), condition)
         self._log("debug", f"{self.description} Start", payload, input=payload)
-        return super().__call__(*args, **kwargs)
+        if self.request_stack.top is None:
+            # A direct call, task(payload). Only Task.__call__ sets up a
+            # request and the current task for it.
+            return super().__call__(*args, **kwargs)
+        # The task already has a request. Task.__call__ can push a second one
+        # on top, and on Celery 5.3 and 5.4 the body then can't see its id, or
+        # that it runs in this process. Celery's docs say to call self.run
+        # ("Abstract Tasks").
+        return self.run(*args, **kwargs)
 
     def apply_async(  # type: ignore[override]
         self,
