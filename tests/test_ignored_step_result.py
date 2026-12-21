@@ -102,6 +102,7 @@ class BrokenHook(EventTask):
 APP_A = """
 import time
 
+from celery import chain
 from ignored_common import BrokenHook, EventTask, FlowBuilder, add_steps, make_app, ran
 
 app = make_app("app_a")
@@ -134,6 +135,40 @@ def starts_side_job(self, payload):
     return payload
 
 
+class BlockedChainInHook(EventTask):
+    def on_success(self, retval, *args, **kwargs):
+        chain(
+            app.signature("a.ok", args=(retval,), options={"condition": GATE}),
+            app.signature("a.ok"),
+        ).apply_async()
+
+
+@app.task(name="a.blocked_chain_in_hook", base=BlockedChainInHook, ignore_result=True)
+def blocked_chain_in_hook(payload):
+    ran(payload, "a.blocked_chain_in_hook")
+    return payload
+
+
+@app.task(name="a.sends_bad_value", base=EventTask, ignore_result=True)
+def sends_bad_value(payload):
+    ran(payload, "a.sends_bad_value")
+    app.tasks["a.ok"].delay(object())  # json can't encode it
+
+
+@app.task(name="a.starts_bad_side_job", base=EventTask, bind=True)
+def starts_bad_side_job(self, payload):
+    app.tasks["a.sends_bad_value"].apply_async(
+        ({**payload, "flow": "TheBadSideJob"},), headers=dict(self.request.headers or {}))
+    ran(payload, "a.starts_bad_side_job")
+    return payload
+
+
+@app.task(name="a.two_args", base=EventTask)
+def two_args(payload, missing):
+    ran(payload, "a.two_args")
+    return payload
+
+
 @app.task(name="a.slow", base=EventTask)
 def slow(payload):
     time.sleep(2)  # long enough for the caller to see a wrong early answer
@@ -160,6 +195,8 @@ FLOWS = {
     "OtherAppLastIgnores": ["a.ok", "b.ignored"],
     "OtherAppMiddleFails": ["a.ok", "b.ignored_fails", "a.ok"],
     "BlockedAfterIgnored": ["a.ignored", ("a.ok", GATE), "a.ok"],
+    "WrongOperatorAfterIgnored": ["a.ignored", ("a.ok", {"x": {"$nope": 1}}), "a.ok"],
+    "CannotSendAfterIgnored": ["a.ignored", "a.two_args"],
     # flows used as steps: last, and in the middle with a failure inside
     "InnerLast": ["a.ok", "LastIgnores"],
     "InnerFails": ["a.ok", "MiddleIgnoresFails", "a.ok"],
@@ -172,7 +209,9 @@ FLOWS = {
 ALONE = {
     "BrokenHook": ["a.broken_hook", "a.slow"],
     "BlockedFlowInHook": ["a.blocked_flow_in_hook", "a.slow"],
+    "BlockedChainInHook": ["a.blocked_chain_in_hook", "a.slow"],
     "SideJob": ["a.starts_side_job", "a.slow"],
+    "BadSideJob": ["a.starts_bad_side_job", "a.slow"],
 }
 FlowBuilder.from_dict(app, {"main-flows": [
     {"name": name, "flows": [
@@ -369,6 +408,13 @@ def test_blocked_step_after_an_ignoring_step_reaches_the_caller(results: dict) -
     assert results["BlockedAfterIgnored"] == {"error": "ConditionFailed", "ran": ["a.ignored"]}
 
 
+@pytest.mark.parametrize("flow", ["WrongOperatorAfterIgnored", "CannotSendAfterIgnored"])
+def test_next_step_that_cannot_be_sent_reaches_the_caller(results: dict, flow: str) -> None:
+    result = results[flow]
+    assert result["ran"] == ["a.ignored"]
+    assert result.get("error") not in (None, "TimeoutError"), result
+
+
 def test_ignoring_step_in_the_middle_does_not_end_the_flow(results: dict) -> None:
     assert results["MiddleIgnores"] == {
         "value": "MiddleIgnores",
@@ -395,6 +441,21 @@ def test_blocked_flow_in_a_hook_does_not_end_this_flow(results: dict) -> None:
     assert results["BlockedFlowInHook"] == {
         "value": "BlockedFlowInHook",
         "ran": ["a.blocked_flow_in_hook", "a.slow"],
+    }
+
+
+def test_blocked_chain_in_a_hook_does_not_end_this_flow(results: dict) -> None:
+    # The hook's chain isn't this flow, although it was sent from one of its steps.
+    assert results["BlockedChainInHook"] == {
+        "value": "BlockedChainInHook",
+        "ran": ["a.blocked_chain_in_hook", "a.slow"],
+    }
+
+
+def test_side_job_that_sends_a_bad_value_does_not_end_the_flow(results: dict) -> None:
+    assert results["BadSideJob"] == {
+        "value": "BadSideJob",
+        "ran": ["a.starts_bad_side_job", "a.slow"],
     }
 
 
@@ -429,3 +490,70 @@ def test_flow_inside_celerys_own_group_chain_and_chord(
 )
 def test_nothing_is_stored(results: dict, label: str, ran: list) -> None:
     assert results[label] == {"ran": ran, "state": "PENDING"}
+
+
+CHORD_APP = """
+import os
+
+from celery import chord
+from celeryflow import CeleryFlow, EventTask, FlowBuilder
+
+app = CeleryFlow("chord_app")
+app.conf.update(
+    broker_url="filesystem://",
+    broker_transport_options={
+        "data_folder_in": "queue", "data_folder_out": "queue", "control_folder": "control"},
+    result_backend=os.environ["CHORD_TEST_REDIS"],
+    result_expires=60,
+)
+
+
+@app.task(name="ok", base=EventTask)
+def ok(payload):
+    return payload
+
+
+@app.task(name="ignored", base=EventTask, ignore_result=True)
+def ignored(payload):
+    return payload
+
+
+@app.task(name="body")
+def body(values):
+    return len(values)
+
+
+FlowBuilder.from_dict(app, {"main-flows": [{"name": "Blocked", "flows": [
+    {"task": "ignored"}, {"task": "ok", "condition": {"x": {"$eq": 1}}}, {"task": "ok"}]}]})
+"""
+
+CHORD_CALLER = """
+from chord_app import app, body, chord, ok
+
+flow = app.signature("Blocked", args=({"x": 2},))
+try:
+    print(chord([flow, ok.s({"x": 2})])(body.s()).get(timeout=20))
+except Exception as exc:
+    print(type(exc).__name__)
+"""
+
+
+def test_blocked_flow_in_a_chord_still_ends_the_chord(tmp_path: Path, redis_url: str) -> None:
+    # Only the Redis backend counts a chord's parts. If our error is stored
+    # first, Celery 5.7 takes this part as already counted and never ends the chord.
+    for folder in ("queue", "control"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "chord_app.py").write_text(CHORD_APP)
+    (tmp_path / "caller.py").write_text(CHORD_CALLER)
+    pythonpath = os.pathsep.join(filter(None, [str(tmp_path), os.environ.get("PYTHONPATH")]))
+    env = {**os.environ, "CHORD_TEST_REDIS": redis_url, "PYTHONPATH": pythonpath}
+    log = tmp_path / "worker.log"
+    worker = _worker(tmp_path, env, "chord_app", "celery", log)
+    try:
+        call = subprocess.run(
+            [sys.executable, "caller.py"],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
+        )
+    finally:
+        _stop(worker)
+    assert call.stdout.strip() == "ChordError", f"{call.stderr}\n{log.read_text()}"

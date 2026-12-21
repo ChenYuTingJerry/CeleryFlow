@@ -4,10 +4,12 @@
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import celery
 import pytest
 
-from celeryflow import CeleryFlow, ConditionFailed, EventTask, FlowBuilder
+from celeryflow import CeleryFlow, ConditionFailed, EventTask, FlowBuilder, _flow_result
 from celeryflow._flow_result import FLOW_ID_HEADER, _ignores_result
 
 
@@ -74,15 +76,71 @@ def test_celerys_own_rule_for_ignore_result_is_used():
     assert _ignores_result.__module__.startswith("celery.")
 
 
-@pytest.mark.parametrize(("options", "blocked"), [({}, False), ({"chain": []}, True)])
-def test_a_failed_condition_says_if_it_blocked_the_next_step(options, blocked):
-    # Celery passes ``chain`` only when it sends a step of a chain. Without it,
-    # the condition belongs to something a hook or the caller sent.
-    app = CeleryFlow("blocked", broker="memory://", set_as_current=False)
+def test_an_error_says_which_steps_were_not_sent():
+    app = CeleryFlow("unsent", broker="memory://", set_as_current=False)
     step = app.task(name="step", base=EventTask)(_same)
+    rest = [step.s().set(task_id="C")]
     with pytest.raises(ConditionFailed) as failed:
-        step.apply_async(({"x": 2},), condition={"x": {"$eq": 1}}, **options)
-    assert failed.value.blocked_next_step is blocked
+        step.apply_async(({"x": 2},), task_id="B", chain=rest, condition={"x": {"$eq": 1}})
+    assert failed.value.unsent_step_ids == ["B", "C"]
+    with pytest.raises(TypeError) as failed:
+        step.apply_async((), task_id="B", chain=rest)  # an argument is missing
+    assert failed.value.unsent_step_ids == ["B", "C"]
+
+
+# The handlers, with a backend that only records what is stored. The flow is F1.
+
+@pytest.fixture
+def make_step():
+    app = CeleryFlow("handlers", broker="memory://", set_as_current=False)
+
+    def make(ignore_result):
+        step = app.task(name=f"step_{ignore_result}", base=EventTask,
+                        ignore_result=ignore_result)(_same)
+        step.stored = []
+        step.backend = SimpleNamespace(
+            store_result=lambda task_id, result, state, **_: step.stored.append((task_id, state)))
+        return step
+
+    return make
+
+
+def _request(ignore_result, **fields):
+    return {"id": "F1", FLOW_ID_HEADER: "F1", "ignore_result": ignore_result, **fields}
+
+
+@pytest.mark.parametrize("ignore_result", [True, False])
+def test_only_an_ignoring_step_stores_the_end_state(make_step, ignore_result):
+    # Celery stores the result of a normal step. Storing None would replace it.
+    step = make_step(ignore_result)
+    step.push_request(**_request(ignore_result))
+    try:
+        _flow_result._on_step_success(step)
+        _flow_result._on_step_failure(step, ValueError(), None)
+    finally:
+        step.pop_request()
+    _flow_result._on_error_outside_the_step(step, _request(ignore_result), ValueError(), None)
+    expected = [("F1", "SUCCESS"), ("F1", "FAILURE"), ("F1", "FAILURE")]
+    assert step.stored == (expected if ignore_result else [])
+
+
+@pytest.mark.parametrize(
+    ("unsent", "later", "stored"),
+    [
+        (["B", "F1"], {}, [("F1", "FAILURE")]),
+        (["X8", "Y9"], {}, []),  # a chain that a hook sent
+        (["B", "F1"], {"chord": {}}, []),  # Celery ends the chord itself
+    ],
+    ids=["this flow", "another chain", "in a chord"],
+)
+def test_error_after_a_middle_step(make_step, unsent, later, stored):
+    step = make_step(True)
+    error = ValueError()
+    error.unsent_step_ids = unsent
+    chain = [{"options": {"task_id": "F1", **later}}]
+    _flow_result._on_error_outside_the_step(
+        step, _request(True, id="A", chain=chain), error, None)
+    assert step.stored == stored
 
 
 def _same(payload):

@@ -22,10 +22,11 @@ from typing import Any
 
 from celery import Task
 
+from celeryflow._flow_result import mark_unsent
 from celeryflow._header import HEADER, decode_condition, received_condition, take_condition
 from celeryflow.conditions import check_conditions
 from celeryflow.encoding import CeleryFlowJSONEncoder
-from celeryflow.exceptions import CeleryFlowError, ConditionFailed
+from celeryflow.exceptions import ConditionFailed
 
 
 class FlowTask(Task):
@@ -153,21 +154,20 @@ class EventTask(FlowTask):
     ) -> Any:
         try:
             _check_condition(args, take_condition(options, self.app.conf.accept_content))
-        except CeleryFlowError as exc:
-            # Celery passes ``chain`` when a step sends the next one. This tells
-            # a blocked step from a condition that fails in a hook (#29).
-            exc.blocked_next_step = "chain" in options
+            return super().apply_async(
+                args=args,
+                kwargs=kwargs,
+                task_id=task_id,
+                producer=producer,
+                link=link,
+                link_error=link_error,
+                shadow=shadow,
+                **options,
+            )
+        except Exception as exc:
+            # If this was a flow's next step, the flow stops here (#29).
+            mark_unsent(exc, task_id, options.get("chain"))
             raise
-        return super().apply_async(
-            args=args,
-            kwargs=kwargs,
-            task_id=task_id,
-            producer=producer,
-            link=link,
-            link_error=link_error,
-            shadow=shadow,
-            **options,
-        )
 
     def apply(  # type: ignore[override]
         self,
