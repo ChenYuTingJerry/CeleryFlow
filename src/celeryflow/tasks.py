@@ -120,13 +120,25 @@ class EventTask(FlowTask):
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         payload = _extract_payload(args, kwargs)
-        # Check before Task.__call__, which pushes a new request context.
         value = received_condition(self.request)
         if value is not None:
             condition = decode_condition(value, self.app.conf.accept_content)
             _check_condition((payload,), condition)
         self._log("debug", f"{self.description} Start", payload, input=payload)
-        return super().__call__(*args, **kwargs)
+        # Celery says to call self.run here, not super().__call__:
+        # https://docs.celeryq.dev/en/stable/userguide/application.html#abstract-tasks
+        # These cases still need super().__call__:
+        parent = super().__call__
+        request = self.request_stack.top
+        if (
+            request is None  # a direct call, task(payload)
+            or request.called_directly  # a direct call that calls itself
+            or getattr(request, "_protected", False)  # a running task that calls itself
+            or parent.__func__ is not Task.__call__  # another class has its own __call__
+        ):
+            return parent(*args, **kwargs)
+        request._protected = 1  # Celery's worker uses this flag the same way
+        return self.run(*args, **kwargs)
 
     def apply_async(  # type: ignore[override]
         self,

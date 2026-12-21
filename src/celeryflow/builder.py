@@ -276,10 +276,8 @@ def _build_entry_task():
     downstream chain the entry task itself was part of. On a worker ``replace``
     dispatches the chain itself (it does not rely on the entry task's return
     value being threaded), which is why it works where hand-mutating
-    ``self.request.chain`` did not: ``EventTask`` defines a custom ``__call__``,
-    so the worker runs the entry task through ``Task.__call__``, which pushes a
-    nested request. Any ``self.request.chain`` mutation lands on that nested
-    request and is popped before the tracer reads the outer one.
+    ``self.request.chain`` did not (before 0.2.0): that change could land on a
+    nested request, which is popped before the tracer reads the outer one.
     """
 
     def entry_run(self, *args: Any, **kwargs: Any) -> Any:

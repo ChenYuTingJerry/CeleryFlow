@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 
 import pytest
+from celery import Task, current_task
+from celery.app import trace
 
 from celeryflow import EventTask
 from celeryflow.exceptions import ConditionFailed
@@ -67,6 +69,132 @@ class TestEventTaskLogging:
 
         # nothing from celeryflow.*
         assert not [r for r in caplog.records if r.name.startswith("celeryflow")]
+
+
+def run_directly(task, payload):
+    return task(payload)
+
+
+def run_with_apply(task, payload):
+    return task.apply(args=(payload,)).get()
+
+
+def run_with_worker_code(task, payload):
+    """Run ``task`` the way a worker process does, with Celery's patches on."""
+    app, task_id = task.app, f"worker-{task.name}"
+    app.finalize()
+    trace.setup_worker_optimizations(app)
+    try:
+        tracer = trace.build_tracer(task.name, app.tasks[task.name], app=app, eager=False)
+        tracer(task_id, (payload,), {}, {"id": task_id, "is_eager": False})
+    finally:
+        trace.reset_worker_optimizations(app)
+    return app.backend.get_result(task_id)
+
+
+class TestEventTaskRequest:
+    """The body must see the request the task was started with.
+
+    ``Task.__call__`` can push a second one, and Celery's docs say to call
+    ``self.run`` from a custom ``__call__`` instead. A direct call still needs
+    ``Task.__call__``, and another class's ``__call__`` must still run.
+    """
+
+    def test_the_body_sees_the_current_request(self, eager_app):
+        @eager_app.task(name="request.seen", base=EventTask, bind=True)
+        def t(self, payload):
+            return self.request.id, len(self.request_stack)
+
+        t.push_request(id="abc", called_directly=False)
+        try:
+            assert t({}) == ("abc", 1)
+        finally:
+            t.pop_request()
+
+    def test_a_retry_under_apply_runs_the_step_again(self, eager_app):
+        # With this on, Celery raises Retry instead of running the task again.
+        eager_app.conf.task_eager_propagates = False
+        attempts = []
+
+        @eager_app.task(name="request.retry", base=EventTask, bind=True)
+        def t(self, payload):
+            attempts.append(self.request.retries)
+            if not attempts[1:]:
+                raise self.retry(countdown=0)
+            return payload
+
+        assert t.apply(args=({"x": 1},)).get() == {"x": 1}
+        assert attempts == [0, 1]
+
+    def test_a_direct_call_gets_its_own_request(self, eager_app):
+        seen = []
+
+        @eager_app.task(name="request.direct", base=EventTask, bind=True)
+        def t(self, payload):
+            leftover = getattr(self.request, "mark", None)
+            self.request.mark = "set"
+            seen.append((self.request.args, current_task.name, leftover))
+            return self.request.id, self.request.called_directly
+
+        assert t({"x": 1}) == (None, True)
+        assert t({"x": 2}) == (None, True)
+        assert seen == [
+            (({"x": 1},), "request.direct", None),
+            (({"x": 2},), "request.direct", None),
+        ]
+
+    def test_a_direct_call_inside_another_task_gets_its_own_request(self, eager_app):
+        @eager_app.task(name="request.inner", base=EventTask, bind=True)
+        def inner(self, payload):
+            return self.request.args, current_task.name
+
+        @eager_app.task(name="request.outer", base=EventTask)
+        def outer(payload):
+            return inner({"x": 2}), current_task.name
+
+        result = outer.apply(args=({"x": 1},)).get()
+
+        assert result == ((({"x": 2},), "request.inner"), "request.outer")
+
+    @pytest.mark.parametrize("run", [run_directly, run_with_apply, run_with_worker_code])
+    def test_a_task_that_calls_itself_gets_a_new_request(self, eager_app, run):
+        @eager_app.task(name="request.batch", base=EventTask, bind=True)
+        def t(self, payload):
+            if "items" in payload:
+                inner = [self({"item": i}) for i in payload["items"]]
+                return [inner, list(self.request.args)]
+            return list(self.request.args)
+
+        payload = {"items": [1, 2]}
+
+        assert run(t, payload) == [[[{"item": 1}], [{"item": 2}]], [payload]]
+
+    @pytest.mark.parametrize("run", [run_directly, run_with_apply, run_with_worker_code])
+    def test_another_class_in_the_mro_still_runs(self, eager_app, run):
+        opened = []
+
+        class ContextTask(Task):
+            def __call__(self, *args, **kwargs):
+                opened.append(self.name)
+                return self.run(*args, **kwargs)
+
+        class Both(EventTask, ContextTask):
+            pass
+
+        @eager_app.task(name="request.context", base=Both)
+        def t(payload):
+            return payload
+
+        assert run(t, {"x": 1}) == {"x": 1}
+        assert opened == ["request.context"]
+
+    def test_keyword_arguments_reach_the_body(self, eager_app):
+        @eager_app.task(name="request.kwargs", base=EventTask)
+        def t(payload, extra=None):
+            return payload, extra
+
+        assert t({"x": 1}, extra=2) == ({"x": 1}, 2)
+        assert t.apply(args=({"x": 1},), kwargs={"extra": 2}).get() == ({"x": 1}, 2)
 
 
 class TestEventTaskProperties:
