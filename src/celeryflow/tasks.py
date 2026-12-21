@@ -25,7 +25,7 @@ from celery import Task
 from celeryflow._header import HEADER, decode_condition, received_condition, take_condition
 from celeryflow.conditions import check_conditions
 from celeryflow.encoding import CeleryFlowJSONEncoder
-from celeryflow.exceptions import ConditionFailed
+from celeryflow.exceptions import CeleryFlowError, ConditionFailed
 
 
 class FlowTask(Task):
@@ -151,7 +151,13 @@ class EventTask(FlowTask):
         shadow: str | None = None,
         **options: Any,
     ) -> Any:
-        _check_condition(args, take_condition(options, self.app.conf.accept_content))
+        try:
+            _check_condition(args, take_condition(options, self.app.conf.accept_content))
+        except CeleryFlowError as exc:
+            # Celery passes ``chain`` when a step sends the next one. This tells
+            # a blocked step from a condition that fails in a hook (#29).
+            exc.blocked_next_step = "chain" in options
+            raise
         return super().apply_async(
             args=args,
             kwargs=kwargs,

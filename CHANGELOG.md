@@ -64,6 +64,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   see the error when you call `get()`, or right away if `task_eager_propagates`
   is on. Before, every step ran and the result was `None`. In tests, use
   `app.execute_flow()` instead.
+- `get()` on a flow no longer waits forever when a step has
+  `ignore_result=True` (#29). Celery stores nothing for such a step, so if it
+  was the last step, or if it failed, nobody wrote the flow's result. The
+  worker that runs the step now stores the flow's end state. When the last
+  step ignores its result, `get()` returns `None`. When an ignoring step
+  raises, or the condition of the step after it doesn't match, `get()` raises
+  that error. CeleryFlow doesn't store the step's return value. If you call
+  the flow with `apply_async(ignore_result=True)`, nothing extra is stored.
+  `get()` can still wait forever, so pass a `timeout`. This happens when the
+  worker that runs the step has no result backend or a different one from the
+  caller, when the worker that opens the flow or runs the step has an older
+  CeleryFlow, and, before Celery 5.7, when the step hits a hard time limit or
+  its process dies. The worker now contacts the result backend for these
+  steps. With `result_backend_always_retry=True` and a dead backend, it keeps
+  retrying. On Celery 5.7, if an ignoring step's process dies right after it
+  sent the next step, `get()` raises `WorkerLostError` although the flow goes
+  on.
 
 ### Added
 
