@@ -125,14 +125,19 @@ class EventTask(FlowTask):
             condition = decode_condition(value, self.app.conf.accept_content)
             _check_condition((payload,), condition)
         self._log("debug", f"{self.description} Start", payload, input=payload)
-        if self.request_stack.top is None:
-            # A direct call, task(payload). Only Task.__call__ sets up a
-            # request and the current task for it.
-            return super().__call__(*args, **kwargs)
-        # The task already has a request. Task.__call__ can push a second one
-        # on top, and on Celery 5.3 and 5.4 the body then can't see its id, or
-        # that it runs in this process. Celery's docs say to call self.run
-        # ("Abstract Tasks").
+        # Celery says to call self.run here, not super().__call__:
+        # https://docs.celeryq.dev/en/stable/userguide/application.html#abstract-tasks
+        # These cases still need super().__call__:
+        parent = super().__call__
+        request = self.request_stack.top
+        if (
+            request is None  # a direct call, task(payload)
+            or request.called_directly  # a direct call that calls itself
+            or getattr(request, "_protected", False)  # a running task that calls itself
+            or parent.__func__ is not Task.__call__  # another class has its own __call__
+        ):
+            return parent(*args, **kwargs)
+        request._protected = 1  # Celery's worker uses this flag the same way
         return self.run(*args, **kwargs)
 
     def apply_async(  # type: ignore[override]
