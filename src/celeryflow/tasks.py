@@ -231,7 +231,8 @@ def _check_condition(args: tuple | list | None, condition: dict[str, Any] | None
     """Raise :class:`ConditionFailed` if ``condition`` doesn't match the payload.
 
     The payload is ``args[0]``. A field missing from the payload counts as
-    passing. Shared by ``EventTask.apply_async`` and ``EventTask.apply``.
+    passing. Shared by ``EventTask.apply_async``, ``EventTask.apply`` and
+    ``EventTask.__call__``.
     """
     if not condition:
         return

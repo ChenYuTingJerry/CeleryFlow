@@ -9,9 +9,10 @@ class CeleryFlowError(Exception):
 class ConditionFailed(CeleryFlowError):
     """Raised when a step's condition doesn't match the payload.
 
-    :meth:`celeryflow.tasks.EventTask.apply_async` raises this while it
-    dispatches a gated step, before the step is queued, so that step and the
-    steps after it don't run.
+    The worker that sends the step raises this before the step is queued, if it
+    has the task registered. Otherwise the worker that receives the step raises
+    it before the task body runs. ``execute_flow()`` raises it in the current
+    process. In all three cases that step and the steps after it don't run.
 
     ``args`` holds the constructor arguments ``(field, value, statements)``.
     Celery rebuilds a stored exception by calling ``cls(*args)``, so keeping
