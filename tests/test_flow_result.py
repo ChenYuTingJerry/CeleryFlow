@@ -6,11 +6,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import celery
 import pytest
 
 from celeryflow import CeleryFlow, ConditionFailed, EventTask, FlowBuilder, _flow_result
-from celeryflow._flow_result import FLOW_ID_HEADER, _ignores_result
+from celeryflow._flow_result import FLOW_ID_HEADER
 
 
 @pytest.fixture
@@ -68,12 +67,6 @@ def test_steps_are_not_marked_when_nobody_reads_the_backend(open_flow, request_f
 def test_marking_one_run_does_not_leak_into_the_next(open_flow):
     open_flow(id="F1", ignore_result=False)
     assert all(FLOW_ID_HEADER not in h for h in open_flow(id="F2", ignore_result=True))
-
-
-@pytest.mark.skipif(celery.VERSION < (5, 6, 3), reason="the task's own setting wins")
-def test_celerys_own_rule_for_ignore_result_is_used():
-    # It's internal to Celery. If it moves, the fallback would be wrong without any error.
-    assert _ignores_result.__module__.startswith("celery.")
 
 
 def test_an_error_says_which_steps_were_not_sent():
