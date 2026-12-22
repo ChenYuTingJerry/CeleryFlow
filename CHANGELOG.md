@@ -87,6 +87,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
   The last two come from code you write inside a task, not from the flow
   definition.
+- `celeryflow[redis]` now asks for the redis-py versions that Celery supports.
+  Before, it allowed redis-py 4.5 and newer, but kombu 5.7.0 stops with
+  `VersionMismatch` on anything below 6.1.0. A new install got a recent
+  redis-py and worked. A project that pinned an older one didn't.
 
 ### Added
 

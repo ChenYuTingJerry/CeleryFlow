@@ -27,7 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 yaml = ["pyyaml>=6.0"]
-redis = ["redis>=4.5"]
+redis = ["celery[redis]"]
 
 [project.urls]
 Homepage = "https://github.com/ChenYuTingJerry/CeleryFlow"
@@ -41,7 +41,7 @@ dev = [
     "pytest-cov>=5.0",
     "ruff>=0.6",
     "pyyaml>=6.0",
-    "redis>=4.5",
+    "celery[redis]",
 ]
 
 [build-system]
