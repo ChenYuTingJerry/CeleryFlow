@@ -29,6 +29,7 @@ from typing import Any
 
 from celery import Celery, Task, chain, signature
 
+from celeryflow._flow_result import put_flow_id_in_header
 from celeryflow._header import HEADER, encode_condition
 from celeryflow.exceptions import ConditionHeaderError, FlowDefinitionError
 from celeryflow.tasks import EventTask
@@ -296,6 +297,11 @@ def _build_entry_task():
         steps = [_put_condition_in_header(self.app, step.clone()) for step in self.task_list]
         if not steps:
             return payload
+        request = self.request
+        if request.id and not request.ignore_result and not request.is_eager:
+            # The caller may wait for the result, so the flow's id must get an
+            # end state even if a step ignores its own result (#29).
+            steps = [put_flow_id_in_header(step, request.id) for step in steps]
         steps[0] = steps[0].clone(args=(payload,))
         return self.replace(chain(*steps))
 

@@ -64,6 +64,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   see the error when you call `get()`, or right away if `task_eager_propagates`
   is on. Before, every step ran and the result was `None`. In tests, use
   `app.execute_flow()` instead.
+- `get()` on a flow no longer waits forever when a step has
+  `ignore_result=True` (#29). Celery stores nothing for such a step, so if it
+  was the last step, or if it failed, nobody wrote the flow's result. The
+  worker that runs the step now stores the flow's end state, but not the
+  step's return value.
+  - The last step ignores its result: `get()` returns `None`. On Celery 5.6.3,
+    a last step on another app still returns its real value.
+  - An ignoring step raises, or the step after it can't be sent (for example,
+    its condition doesn't match): `get()` raises that error.
+  - You call the flow with `apply_async(ignore_result=True)`: nothing extra is
+    stored.
+
+  `get()` still waits forever in these cases, so always pass a `timeout`:
+  - The worker has no `result_backend`, or a different one from the caller's.
+  - A worker still runs CeleryFlow 0.2.0 or older.
+  - Before Celery 5.7: the step hits its hard time limit, or its process is
+    killed.
+  - Your last step calls `self.replace(other.s())`, and `other` has
+    `ignore_result=True`.
+  - Your step has `ignore_result=True` and raises `Reject(requeue=False)`.
+
+  The last two come from code you write inside a task, not from the flow
+  definition.
 
 ### Added
 
