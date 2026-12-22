@@ -30,9 +30,9 @@ rewrite with the business-specific bits stripped out.
 
 - Define flows in YAML, JSON, or a Python dict.
 - Reuse named sub-flows inside larger flows.
-- Skip steps with conditions like `{"sn": {"$eq": "1234"}}` using
-  Mongo-style operators (`$eq`, `$ne`, `$in`, `$gte`, etc.). You can
-  add your own.
+- Stop a flow when the payload doesn't match a step's condition, like
+  `{"sn": {"$eq": "1234"}}`. Conditions use Mongo-style operators
+  (`$eq`, `$ne`, `$in`, `$gte`, etc.), and you can add your own.
 - Optional structured logging on start / success / failure / retry.
 - The flows are still regular Celery tasks. Retries, routing, Flower,
   and any monitoring you already have keep working.
@@ -186,10 +186,17 @@ FlowBuilder.from_dict(app, {
 })
 ```
 
-When a condition doesn't match, `apply_async` raises
-`celeryflow.exceptions.ConditionFailed`. Catch it in a `link_error` or
-custom callback if you'd rather skip the step quietly instead of
-failing the chain.
+When a condition doesn't match, the flow stops. That step and the steps
+after it don't run, and you get `celeryflow.exceptions.ConditionFailed`
+from `result.get()`. `execute_flow()` usually raises it right away. If the
+last step is another flow and the condition is inside that flow, it returns
+a failed result instead, so always call `.get()` on what it returns.
+
+Conditions are only checked on tasks with `base=EventTask`. On any other
+task the condition is ignored.
+
+You can't skip one step and carry on with the rest. A `link_error` on the
+flow call does run, but the flow doesn't resume.
 
 ### Adding your own operator
 
@@ -210,9 +217,10 @@ from celeryflow import EventTask
 EventTask.bind_logger(logging.getLogger("orders"))
 ```
 
-Each task call will log `Start`, `End`, `Retry`, or `Failed`. The log
-records carry `task_id`, `process_id`, `parent_id`, `task_name`, and a
-`correlation_id` if the payload has one.
+Each task call logs `Start` (at `DEBUG`), `End` (`INFO`), `Retry`
+(`WARNING`) or `Failed` (`ERROR`). A logger set to `INFO` won't show
+`Start`. The log records carry `task_id`, `process_id`, `parent_id`,
+`task_name`, and a `correlation_id` if the payload has one.
 
 ## Development
 
@@ -253,12 +261,12 @@ celeryflow/
 
 ## If you already use Celery
 
-CeleryFlow doesn't change anything you already have. Your `@app.task`
-definitions, broker, workers, and monitoring all keep working. The
-three things CeleryFlow adds are:
+Your `@app.task` definitions, broker, workers, and monitoring all keep
+working. One thing can change: the names Celery generates for your tasks
+(see [Task names](#task-names)). The three things CeleryFlow adds are:
 
 - `CeleryFlow(...)` — a `Celery` subclass. Use it instead of `Celery`.
-  Takes a `worker_name` and otherwise behaves the same.
+  Takes a `worker_name` and, apart from task names, behaves the same.
 - `EventTask` — a `Task` subclass. Pass `base=EventTask` to tasks you
   want in a flow. (You can also use it on every task if you just want
   the logging.)
@@ -284,10 +292,10 @@ def step_b(payload): ...
 from celeryflow import CeleryFlow, EventTask, FlowBuilder
 app = CeleryFlow("my_worker", broker="redis://...")
 
-@app.task(base=EventTask)
+@app.task(name="step_a", base=EventTask)
 def step_a(payload): ...
 
-@app.task(base=EventTask)
+@app.task(name="step_b", base=EventTask)
 def step_b(payload): ...
 
 FlowBuilder.from_dict(app, {
@@ -297,11 +305,31 @@ FlowBuilder.from_dict(app, {
     ],
 })
 
-app.execute_flow("MyFlow", payload)
+app.execute_flow("MyFlow", {"sn": "1234"})
 ```
 
 You can adopt it bit by bit. Flows live alongside any `chain()` /
 `group()` / `chord()` you already build by hand.
+
+### Task names
+
+A flow finds its steps by task name, so the name in the flow has to match
+the registered name exactly. The example above sets `name=` for that
+reason. If your tasks are already in use, set `name=` to their current full
+name and use that name in the flow. Otherwise the old name stops working.
+
+Without `name=`, Celery builds the name from the module. `CeleryFlow` then
+removes a leading `{worker_name}.tasks.`. With `CeleryFlow("shop")`:
+
+| Module | Function | Task name |
+| --- | --- | --- |
+| `shop.tasks.order` | `charge` | `order.charge` |
+| `shop.tasks` | `charge` | `shop.tasks.charge` |
+| `billing.jobs` | `charge` | `billing.jobs.charge` |
+
+The first row is a rename if you're switching from `Celery`. Code that uses
+the old name (`send_task`, `task_routes`, a beat schedule) has to change, or
+you can set `name="shop.tasks.order.charge"` to keep it.
 
 ## License
 

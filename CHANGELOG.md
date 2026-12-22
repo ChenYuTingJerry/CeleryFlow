@@ -75,6 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Before Celery 5.7: the broker is down when a step with
     `ignore_result=True` sends the next step, and that step isn't an
     `EventTask` registered on this worker.
+  - The worker sets `task_ignore_result=True`, and a `task:` step names
+    another flow that is the last step or fails (#39).
   - Your last step calls `self.replace(other.s())`, and `other` has
     `ignore_result=True`.
   - Your step has `ignore_result=True` and raises `Reject(requeue=False)`.

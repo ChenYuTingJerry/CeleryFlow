@@ -13,9 +13,8 @@ direct task reference::
 The builder resolves nested ``flow`` references against a registry of
 named workflows (``work-flows`` in YAML / ``flow-definitions`` in JSON,
 both supported), expands them inline, and registers a single Celery task
-per top-level flow. That entry task — when invoked — splices the resolved
-chain into ``self.request.chain`` so the rest of the pipeline runs after
-it.
+per top-level flow. When that entry task runs, it replaces itself with the
+resolved chain through Celery's ``Task.replace``.
 """
 from __future__ import annotations
 

@@ -69,8 +69,9 @@ class CeleryFlow(Celery):
         Each step runs inline with ``apply()``. No worker and no broker are
         needed, and ``task_always_eager`` doesn't matter. A step whose
         condition doesn't match raises :class:`~celeryflow.exceptions.ConditionFailed`
-        here, and that step and the ones after it don't run. Returns the
-        result of the last step.
+        here, and that step and the ones after it don't run. If the last step
+        is another flow and the condition is inside it, this returns a failed
+        result and ``.get()`` raises instead. Returns the result of the last step.
         """
         task = self.tasks[flow_name]
         steps = list(task.task_list)
