@@ -14,13 +14,16 @@ based on the payload. The flows you define become regular Celery
 tasks, so your existing broker, workers, monitoring, and retry
 behavior keep working unchanged.
 
-If you're starting from scratch and don't already have Celery in
-production, you probably want one of the dedicated workflow engines
-([Temporal](https://temporal.io/), [Prefect](https://www.prefect.io/),
-[Dagster](https://dagster.io/), [Hatchet](https://hatchet.run/)) over
-this. They each have their own worker model, persistence layer, and UI.
-CeleryFlow exists for the case where you already have Celery, have
-already invested in it, and just want a cleaner way to compose tasks.
+If you don't already run Celery in production, a dedicated workflow engine
+is probably a better choice. CeleryFlow is for teams that already have
+Celery and just want a cleaner way to compose tasks.
+
+Two other projects also add flows to Celery.
+[celery-director](https://github.com/ovh/celery-director) has a web UI,
+keeps each run in a SQL database and can run steps in parallel, but it has
+no conditions. [Selinon](https://github.com/selinon/selinon) has branches,
+joins and fallbacks, and polls between steps. CeleryFlow is simpler: it only
+runs steps in a straight line, with no polling and no database of its own.
 
 I built a version of this internally for an e-commerce platform and
 ran it in production for several years. This is the open-source
@@ -41,6 +44,7 @@ rewrite with the business-specific bits stripped out.
 
 CeleryFlow is intentionally small. It doesn't add:
 
+- Parallel steps, branches or fallbacks. A flow is a straight line.
 - A separate server / orchestrator process (everything runs in your
   existing Celery workers).
 - A web UI (Flower or your existing Celery dashboard still applies).
@@ -48,8 +52,8 @@ CeleryFlow is intentionally small. It doesn't add:
   you're at Celery's mercy, not CeleryFlow's).
 - Cross-language workflows (Python only, like Celery itself).
 
-If you need any of the above, you probably want Temporal or Prefect
-instead.
+For branches, parallel steps or a web UI on top of Celery, look at the two
+projects above. For durable execution or other languages, look at Temporal.
 
 ## Install
 
@@ -167,6 +171,16 @@ print(result.get())
 # -> {"sn": "1234", "charged": True, "notified": True}
 ```
 
+`execute_flow()` runs every step in the current process, which is handy for
+tests. To run the flow on your workers, start one
+(`celery -A your_module worker`) and call the flow like any Celery task:
+
+```python
+flow = app.tasks["PlaceOrder"]
+result = flow.delay({"sn": "1234"})
+print(result.get(timeout=30))
+```
+
 ### Conditional steps
 
 ```python
@@ -192,8 +206,18 @@ from `result.get()`. `execute_flow()` usually raises it right away. If the
 last step is another flow and the condition is inside that flow, it returns
 a failed result instead, so always call `.get()` on what it returns.
 
-Conditions are only checked on tasks with `base=EventTask`. On any other
-task the condition is ignored.
+The step runs without a check in these cases:
+
+- The payload doesn't have the field. A missing field counts as a match.
+- The payload isn't a dict, for example because the step before it forgot
+  to return the payload and returned `None`
+  ([#42](https://github.com/ChenYuTingJerry/CeleryFlow/issues/42)).
+- The task doesn't have `base=EventTask`.
+- The step is a retry. Only the first try is checked, even if the retry uses a
+  different payload.
+- The condition is on a `flow:` item
+  ([#45](https://github.com/ChenYuTingJerry/CeleryFlow/issues/45)). Put it on
+  the first task inside that sub-flow instead.
 
 You can't skip one step and carry on with the rest. A `link_error` on the
 flow call does run, but the flow doesn't resume.
@@ -221,6 +245,91 @@ Each task call logs `Start` (at `DEBUG`), `End` (`INFO`), `Retry`
 (`WARNING`) or `Failed` (`ERROR`). A logger set to `INFO` won't show
 `Start`. The log records carry `task_id`, `process_id`, `parent_id`,
 `task_name`, and a `correlation_id` if the payload has one.
+
+## Known limits
+
+### Always pass a timeout to `get()`
+
+`result.get()` can wait forever, so use `result.get(timeout=...)`. The
+timeout only stops the waiting, not the flow. These are the common causes:
+
+- The whole worker is killed while it runs a step.
+- The name of the first step or a middle step isn't registered on the
+  worker. Check the names in your flow first.
+- The result backend is `rpc://`, which flows don't support.
+- You used `flow.map()`. See [Not supported](#not-supported).
+
+Some cases with `ignore_result=True` wait forever too. The
+[changelog](https://github.com/ChenYuTingJerry/CeleryFlow/blob/master/CHANGELOG.md) lists them.
+
+### Keep the payload small
+
+Each message carries the whole payload and all the steps that haven't run
+yet. Celery also stores every step's return value in the result backend. Redis
+deletes them after one day by default
+([`result_expires`](https://docs.celeryq.dev/en/stable/userguide/configuration.html#result-expires)).
+SQL database, MongoDB and filesystem backends only delete old results if you
+run `celery beat`. Without it, they stay forever.
+
+Put big data in your own store and pass its id:
+
+```python
+@app.task(name="report.build", base=EventTask)
+def build(payload):
+    key = f"reports/{payload['order_id']}"
+    storage.save(key, build_report(payload["order_id"]))
+    payload["report_key"] = key  # the id, not the report
+    return payload
+
+@app.task(name="report.send", base=EventTask)
+def send(payload):
+    send_email(storage.load(payload["report_key"]))
+    return payload
+```
+
+- Keep the fields that your conditions use in the payload.
+- Cleaning up the store is your job. Keep the data longer than the flow can
+  take, including retries and time in the queue.
+- A retried step reads the data again, and it may have changed.
+
+Brokers limit the size of a message. The limit counts the whole encoded
+message, not only your payload. Check the docs for yours:
+[Amazon SQS](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html),
+[Azure Service Bus](https://learn.microsoft.com/en-us/azure/service-bus-messaging/service-bus-quotas),
+[Kafka](https://kafka.apache.org/41/configuration/broker-configs/) (`message.max.bytes`),
+[RabbitMQ](https://www.rabbitmq.com/docs/configure) (`max_message_size`),
+[Redis](https://redis.io/docs/latest/develop/data-types/strings/). Redis
+also keeps every queued message in memory.
+
+### macOS workers
+
+We recommend Celery 5.7 or newer if you run workers on macOS. With a recent
+billiard (4.3 or newer), macOS starts worker processes with spawn, and older
+Celery versions can't run any task that way. Under spawn:
+
+- Build your flows on a `CeleryFlow` app. A plain `Celery` app loses them.
+- Call `register_operator()` at the top level of a module that defines your
+  tasks. A worker process may never import the app module.
+- If you subclass `CeleryFlow` and write your own `__init__`, accept
+  `**kwargs` and pass them to `super().__init__()`. Celery uses them to
+  rebuild the app in each worker process.
+
+### Not supported
+
+- More than one argument. A flow takes the payload and nothing else, and you
+  get no error: `flow.delay(a, b)` runs with `b`, and `flow.delay(order_id=5)`
+  runs with `None`.
+- `queue=` for the whole flow. `flow.apply_async(queue="x")` only moves the
+  entry task. Use `task_routes` for the steps.
+- `flow.map([...])`. Only the first item runs, and `get()` waits forever. Use
+  `group(flow.s(p) for p in payloads)`.
+- Stopping a flow with `result.revoke()`. It only stops the last step. The
+  steps before it still run.
+- `task_always_eager` with `flow.delay()`. In tests, use `execute_flow()`.
+- `execute_flow()` inside a task. It raises `RuntimeError`. Use `flow.delay()`
+  there.
+- `execute_flow()` outside the main thread, if a `task:` step names another
+  main flow. Sub-flows in a `flow:` item work.
 
 ## Development
 
