@@ -22,7 +22,7 @@ classifiers = [
     "Framework :: Celery",
 ]
 dependencies = [
-    "celery>=5.3,<6.0",
+    "celery>=5.6.3,<6.0",
 ]
 
 [project.optional-dependencies]
@@ -43,6 +43,11 @@ dev = [
     "pyyaml>=6.0",
     "celery[redis]",
 ]
+
+[tool.uv]
+# Only for this repo's own environments. pyyaml 6.0 doesn't build on Python 3.13,
+# and CI installs the lowest versions there.
+constraint-dependencies = ["pyyaml>=6.0.2; python_version >= '3.13'"]
 
 [build-system]
 requires = ["hatchling"]

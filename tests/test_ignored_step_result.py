@@ -6,8 +6,7 @@ the step now writes the flow's end state instead.
 
 Two apps, each with its own ``celery worker`` process, as in
 ``test_cross_app_condition.py``. App A owns the flows and ``a.*``, app B owns
-``b.*``. The processes matter: with a worker in a thread of the test process,
-Celery 5.3 and 5.4 run the entry task with an empty nested request.
+``b.*``.
 """
 from __future__ import annotations
 

@@ -53,17 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checks it. A 0.2.0 worker that receives a step from a sender that doesn't
   know the task still skips the condition: upgrade every worker to get the
   fix. The old option will be removed in 0.3.0.
-- Running a flow in the current process no longer skips steps without an error
-  on Celery 5.3 and 5.4 (#36). With `apply()` on a flow, or `execute_flow()` on
-  a flow that contains another registered flow, the inner steps went to the
-  broker. The flow then returned `None`, or gave `None` to its next step.
-  `self.retry()` in a step run with `apply()` didn't run it again either. Flows
-  and retries on a worker process were not affected. What changes for you on 5.3
-  and 5.4: with `task_always_eager`, a flow started with `delay()` now fails with
-  `RuntimeError` after its first step, as it already did on 5.5 and newer. You
-  see the error when you call `get()`, or right away if `task_eager_propagates`
-  is on. Before, every step ran and the result was `None`. In tests, use
-  `app.execute_flow()` instead.
+- Running a flow in the current process no longer skips steps on Celery 5.3 and
+  5.4 (#36). This release doesn't support those versions any more, see Changed.
 - `get()` on a flow no longer waits forever when a step has
   `ignore_result=True` (#29). Celery stores nothing for such a step, so if it
   was the last step, or if it failed, nobody wrote the flow's result. The
@@ -81,6 +72,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A worker still runs CeleryFlow 0.2.0 or older.
   - Before Celery 5.7: the step hits its hard time limit, or its process is
     killed.
+  - Before Celery 5.7: the broker is down when a step with
+    `ignore_result=True` sends the next step, and that step isn't an
+    `EventTask` registered on this worker.
   - Your last step calls `self.replace(other.s())`, and `other` has
     `ignore_result=True`.
   - Your step has `ignore_result=True` and raises `Reject(requeue=False)`.
@@ -105,6 +99,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- CeleryFlow now needs Celery 5.6.3 or newer (#21). Before, it allowed 5.3 and
+  newer. On 5.5.3 and older, when the condition of a flow's last step didn't
+  match, `get()` waited forever. Celery took that step out of the chain before
+  sending it, so nothing marked it as failed. The 5.6 releases before 5.6.3
+  have the same code. CI now also runs the tests on the lowest allowed
+  versions.
 - Registering a flow under a name that is already taken on the same app now
   gives a `UserWarning`. The new flow still replaces the earlier one, as
   before. If you run with warnings as errors (`-W error`, or pytest

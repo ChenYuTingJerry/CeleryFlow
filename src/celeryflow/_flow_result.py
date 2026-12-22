@@ -25,14 +25,8 @@ from typing import Any
 from celery import Task, signals, states
 from celery.app.task import Context
 
-try:
-    # Celery 5.6.3 and newer: the message's ignore_result wins over the task's.
-    from celery.app.trace import get_actual_ignore_result as _ignores_result
-except ImportError:
-
-    def _ignores_result(task: Task, request: Any) -> bool:
-        return task.ignore_result
-
+# Celery's own rule: the message's ignore_result wins over the task's.
+from celery.app.trace import get_actual_ignore_result as _ignores_result
 
 FLOW_ID_HEADER = "celeryflow_flow_id"
 
@@ -104,11 +98,8 @@ def _on_step_failure(sender: Task, exception: BaseException, einfo: Any, **_: An
         return  # Celery stores the error
     # A step can start a side job and copy its own headers to it. That job
     # carries the flow's id too, but it isn't a step, so it must not end the
-    # flow. A real step is the last one, or the last one comes after it. Celery
-    # 5.5 and older take the next step out of the chain before they send it, so
-    # also look at the steps that weren't sent.
-    is_step = _flow_id(request) in [request.id, *_step_ids(request.chain)]
-    if is_step or _flow_was_not_sent_on(request, exception):
+    # flow. A real step is the last one, or the last one comes after it.
+    if _flow_id(request) in [request.id, *_step_ids(request.chain)]:
         _store_error(sender, request, exception, einfo)
 
 
