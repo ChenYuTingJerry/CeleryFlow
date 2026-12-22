@@ -191,8 +191,11 @@ after it don't run, and you get `celeryflow.exceptions.ConditionFailed`:
 from `execute_flow()` itself, or from `result.get()` when a worker runs
 the flow.
 
+Conditions are only checked on tasks with `base=EventTask`. On any other
+task the condition is ignored.
+
 You can't skip one step and carry on with the rest. A `link_error` on the
-flow call does run, but it can't start the remaining steps.
+flow call does run, but the flow doesn't resume.
 
 ### Adding your own operator
 
@@ -301,7 +304,7 @@ FlowBuilder.from_dict(app, {
     ],
 })
 
-app.execute_flow("MyFlow", payload)
+app.execute_flow("MyFlow", {"sn": "1234"})
 ```
 
 You can adopt it bit by bit. Flows live alongside any `chain()` /
@@ -311,7 +314,8 @@ You can adopt it bit by bit. Flows live alongside any `chain()` /
 
 A flow finds its steps by task name, so the name in the flow has to match
 the registered name exactly. The example above sets `name=` for that
-reason.
+reason. If your tasks are already in use, set `name=` to their current full
+name and use that name in the flow. Otherwise the old name stops working.
 
 Without `name=`, Celery builds the name from the module. `CeleryFlow` then
 removes a leading `{worker_name}.tasks.`. With `CeleryFlow("shop")`:
