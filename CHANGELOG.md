@@ -76,11 +76,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - You call the flow with `apply_async(ignore_result=True)`: nothing extra is
     stored.
 
-  Upgrade every worker, and still pass a `timeout` to `get()`. It can still wait
-  forever if the worker has no result backend, or a different one from the
-  caller, or if the worker is killed while it runs the step. The same happens if
-  a step calls `self.replace()` with a task that ignores its result, or if an
-  ignoring step raises `Reject(requeue=False)`.
+  `get()` still waits forever in these cases, so always pass a `timeout`:
+  - The worker has no `result_backend`, or a different one from the caller's.
+  - A worker still runs CeleryFlow 0.2.0 or older.
+  - Before Celery 5.7: the step hits its hard time limit, or its process is
+    killed.
+  - Your last step calls `self.replace(other.s())`, and `other` has
+    `ignore_result=True`.
+  - Your step has `ignore_result=True` and raises `Reject(requeue=False)`.
+
+  The last two come from code you write inside a task, not from the flow
+  definition.
 
 ### Added
 
