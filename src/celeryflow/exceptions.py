@@ -12,7 +12,8 @@ class ConditionFailed(CeleryFlowError):
     The worker that sends the step raises this before the step is queued, if it
     has the task registered. Otherwise the worker that receives the step raises
     it before the task body runs. ``execute_flow()`` raises it in the current
-    process. In all three cases that step and the steps after it don't run.
+    process, or from ``.get()`` on its result if the condition is inside a flow
+    that is the last step. In all three cases that step and the steps after it don't run.
 
     ``args`` holds the constructor arguments ``(field, value, statements)``.
     Celery rebuilds a stored exception by calling ``cls(*args)``, so keeping

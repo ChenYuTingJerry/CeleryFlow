@@ -187,9 +187,10 @@ FlowBuilder.from_dict(app, {
 ```
 
 When a condition doesn't match, the flow stops. That step and the steps
-after it don't run, and you get `celeryflow.exceptions.ConditionFailed`:
-from `execute_flow()` itself, or from `result.get()` when a worker runs
-the flow.
+after it don't run, and you get `celeryflow.exceptions.ConditionFailed`
+from `result.get()`. `execute_flow()` usually raises it right away. If the
+last step is another flow and the condition is inside that flow, it returns
+a failed result instead, so always call `.get()` on what it returns.
 
 Conditions are only checked on tasks with `base=EventTask`. On any other
 task the condition is ignored.
