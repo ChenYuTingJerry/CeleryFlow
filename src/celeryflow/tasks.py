@@ -10,9 +10,9 @@ Two layers:
   structured logging hooks (success / failure / retry), and JSON-safe
   serialization of payloads.
 
-Neither class assumes anything about the business domain. Pass a logger via
-``EventTask.bind_logger`` if you want lifecycle events emitted; otherwise
-logging is silent.
+Neither class assumes anything about the business domain. Set a logger on
+``CeleryFlow`` for app-specific lifecycle events, or use
+``EventTask.bind_logger`` to set a default.
 """
 from __future__ import annotations
 
@@ -73,9 +73,9 @@ def _extract_payload(args: tuple, kwargs: dict) -> Any:
 class EventTask(FlowTask):
     """Flow task with condition gating and lifecycle logging.
 
-    Bind a logger globally via :meth:`bind_logger` (typically once at app
-    startup); each subclass / task instance can override by assigning to its
-    own ``logger`` attribute.
+    A task subclass or instance can set its own ``logger`` attribute.
+    Otherwise the app's logger takes precedence over the default set by
+    :meth:`bind_logger`.
 
     Condition gating: a step's condition comes from the flow definition. The
     worker that opens the flow puts it in the step's ``celeryflow_condition``
@@ -100,7 +100,7 @@ class EventTask(FlowTask):
 
     @classmethod
     def bind_logger(cls, logger: logging.Logger) -> None:
-        """Install a logger to receive task lifecycle events."""
+        """Set the logger for this task class, or the default on EventTask."""
         cls.logger = logger
 
     # ------------------------------------------------------------------
@@ -215,8 +215,19 @@ class EventTask(FlowTask):
     # ------------------------------------------------------------------
     # internal helpers
 
+    def _get_logger(self) -> logging.Logger | None:
+        if "logger" not in vars(self):
+            for task_class in type(self).__mro__:
+                if task_class is EventTask:
+                    app_logger = getattr(self.app, "_celeryflow_logger", None)
+                    return self.logger if app_logger is None else app_logger
+                if "logger" in vars(task_class):
+                    break
+        return self.logger
+
     def _log(self, level: str, message: str, payload: Any, **extras: Any) -> None:
-        if self.logger is None:
+        logger = self._get_logger()
+        if logger is None:
             return
         extra = self.get_base_extra(payload)
         for k, v in extras.items():
@@ -224,7 +235,7 @@ class EventTask(FlowTask):
                 extra[k] = json.dumps(v, ensure_ascii=False, cls=CeleryFlowJSONEncoder)
             except (TypeError, ValueError):
                 extra[k] = repr(v)
-        getattr(self.logger, level)(message, extra=extra)
+        getattr(logger, level)(message, extra=extra)
 
 
 def _check_condition(args: tuple | list | None, condition: dict[str, Any] | None) -> None:
