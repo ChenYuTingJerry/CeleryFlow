@@ -6,7 +6,7 @@ Prints the final payload after the flow runs in eager mode (no worker needed).
 """
 from __future__ import annotations
 
-from celeryflow import CeleryFlow, EventTask, FlowBuilder
+from celeryflow import CeleryFlow, FlowBuilder
 
 app = CeleryFlow("demo")
 app.conf.update(
@@ -18,20 +18,20 @@ app.conf.update(
 )
 
 
-@app.task(name="order.validate", base=EventTask)
+@app.task(name="order.validate")
 def validate(payload):
     assert "sn" in payload, "sn is required"
     return payload
 
 
-@app.task(name="order.charge", base=EventTask)
+@app.task(name="order.charge")
 def charge(payload):
     payload = dict(payload)
     payload["charged"] = True
     return payload
 
 
-@app.task(name="order.notify", base=EventTask)
+@app.task(name="order.notify")
 def notify(payload):
     payload = dict(payload)
     payload["notified"] = True

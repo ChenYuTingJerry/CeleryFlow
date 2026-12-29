@@ -1,16 +1,17 @@
 """Celery Task base classes used by celeryflow.
 
-Two layers:
+Three layers:
 
 * :class:`FlowTask` — primitive base class for flow tasks. The runtime chain
   splicing that expands a flow entry task into its pipeline lives in the
   builder's entry task via Celery's ``Task.replace``; this class carries the
   shared structured-logging extras helper.
-* :class:`EventTask` — adds optional pre-execution condition checking,
-  structured logging hooks (success / failure / retry), and JSON-safe
-  serialization of payloads.
+* :class:`ConditionGate` checks a step's condition before the step runs. It
+  works in front of any Celery task class.
+* :class:`EventTask` adds the condition check, structured logging hooks
+  (success / failure / retry), and JSON-safe serialization of payloads.
 
-Neither class assumes anything about the business domain. Pass a logger via
+None of them assumes anything about the business domain. Pass a logger via
 ``EventTask.bind_logger`` if you want lifecycle events emitted; otherwise
 logging is silent.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+from functools import cached_property
 from typing import Any
 
 from celery import Task
@@ -70,16 +72,16 @@ def _extract_payload(args: tuple, kwargs: dict) -> Any:
     return kwargs.get("payload")
 
 
-class EventTask(FlowTask):
-    """Flow task with condition gating and lifecycle logging.
+class ConditionGate:
+    """Checks a step's condition. Goes in front of a Celery task class.
 
-    Bind a logger globally via :meth:`bind_logger` (typically once at app
-    startup); each subclass / task instance can override by assigning to its
-    own ``logger`` attribute.
+    :class:`EventTask` includes it. A ``CeleryFlow`` app also puts it in front
+    of a user's own task class (#34), so it must not get in the way of that
+    class: it has no attributes and no hooks, and it passes every call on.
 
-    Condition gating: a step's condition comes from the flow definition. The
-    worker that opens the flow puts it in the step's ``celeryflow_condition``
-    header. It is checked in two places, and a failing condition raises
+    A step's condition comes from the flow definition. The worker that opens
+    the flow puts it in the step's ``celeryflow_condition`` header. It is
+    checked in two places, and a failing condition raises
     :class:`celeryflow.exceptions.ConditionFailed`, so the step and the steps
     after it don't run:
 
@@ -95,90 +97,29 @@ class EventTask(FlowTask):
     first starts. See :meth:`signature_from_request`.
     """
 
-    abstract = True
-    logger: logging.Logger | None = None
-
-    @classmethod
-    def bind_logger(cls, logger: logging.Logger) -> None:
-        """Install a logger to receive task lifecycle events."""
-        cls.logger = logger
-
-    # ------------------------------------------------------------------
-    # public properties
-
-    @property
-    def task_name(self) -> str:
-        """Short name (the last dotted component of ``self.name``)."""
-        return self.name[self.name.rfind(".") + 1 :]
-
-    @property
-    def description(self) -> str:
-        """Human-readable description used in log messages."""
-        return self.task_name.replace("_", " ")
-
-    # ------------------------------------------------------------------
-    # Celery hooks
-
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        payload = _extract_payload(args, kwargs)
-        value = received_condition(self.request)
-        if value is not None:
-            condition = decode_condition(value, self.app.conf.accept_content)
-            _check_condition((payload,), condition)
-        self._log("debug", f"{self.description} Start", payload, input=payload)
-        # Celery says to call self.run here, not super().__call__:
-        # https://docs.celeryq.dev/en/stable/userguide/application.html#abstract-tasks
-        # These cases still need super().__call__:
-        parent = super().__call__
-        request = self.request_stack.top
-        if (
-            request is None  # a direct call, task(payload)
-            or request.called_directly  # a direct call that calls itself
-            or getattr(request, "_protected", False)  # a running task that calls itself
-            or parent.__func__ is not Task.__call__  # another class has its own __call__
-        ):
-            return parent(*args, **kwargs)
-        request._protected = 1  # Celery's worker uses this flag the same way
-        return self.run(*args, **kwargs)
+        _check_received_condition(self, args, kwargs)
+        return _run_body(self, super().__call__, args, kwargs)
 
-    def apply_async(  # type: ignore[override]
-        self,
-        args: tuple | list | None = None,
-        kwargs: dict | None = None,
-        task_id: str | None = None,
-        producer: Any = None,
-        link: Any = None,
-        link_error: Any = None,
-        shadow: str | None = None,
-        **options: Any,
-    ) -> Any:
+    # Both methods pass the arguments on the way they came, because a user's
+    # class may have a different signature. The payload is in ``args``.
+    def apply_async(self, *call_args: Any, **options: Any) -> Any:
         try:
+            args = call_args[0] if call_args else options.get("args")
             _check_condition(args, take_condition(options, self.app.conf.accept_content))
-            return super().apply_async(
-                args=args,
-                kwargs=kwargs,
-                task_id=task_id,
-                producer=producer,
-                link=link,
-                link_error=link_error,
-                shadow=shadow,
-                **options,
-            )
+            return super().apply_async(*call_args, **options)
         except Exception as exc:
             # If this was a flow's next step, the flow stops here (#29).
+            task_id = call_args[2] if len(call_args) > 2 else options.get("task_id")
             mark_unsent(exc, task_id, options.get("chain"))
             raise
 
-    def apply(  # type: ignore[override]
-        self,
-        args: tuple | list | None = None,
-        kwargs: dict | None = None,
-        **options: Any,
-    ) -> Any:
+    def apply(self, *call_args: Any, **options: Any) -> Any:
         # chain(...).apply() and execute_flow() run each step through apply(),
         # never apply_async(), so the gate has to live here too (#16).
+        args = call_args[0] if call_args else options.get("args")
         _check_condition(args, take_condition(options, self.app.conf.accept_content))
-        return super().apply(args=args, kwargs=kwargs, **options)
+        return super().apply(*call_args, **options)
 
     def signature_from_request(self, request: Any = None, *args: Any, **kwargs: Any) -> Any:
         """Build the signature Celery sends to retry this task, without its condition.
@@ -199,6 +140,51 @@ class EventTask(FlowTask):
             else:
                 del sig.options["headers"]
         return sig
+
+
+class EventTask(ConditionGate, FlowTask):
+    """Flow task with condition gating and lifecycle logging.
+
+    Bind a logger globally via :meth:`bind_logger` (typically once at app
+    startup); each subclass / task instance can override by assigning to its
+    own ``logger`` attribute.
+
+    A ``CeleryFlow`` app uses this class for every task that doesn't set its own
+    ``base``. On a plain ``Celery`` app, pass ``base=EventTask`` yourself.
+
+    The condition check comes from :class:`ConditionGate`.
+    """
+
+    abstract = True
+    logger: logging.Logger | None = None
+
+    @classmethod
+    def bind_logger(cls, logger: logging.Logger) -> None:
+        """Install a logger to receive task lifecycle events."""
+        cls.logger = logger
+
+    # ------------------------------------------------------------------
+    # public properties. Not ``property``: a user's task has to be able to set
+    # attributes with these names.
+
+    @cached_property
+    def task_name(self) -> str:
+        """Short name (the last dotted component of ``self.name``)."""
+        return self.name[self.name.rfind(".") + 1 :]
+
+    @cached_property
+    def description(self) -> str:
+        """Human-readable description used in log messages."""
+        return self.task_name.replace("_", " ")
+
+    # ------------------------------------------------------------------
+    # Celery hooks
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        _check_received_condition(self, args, kwargs)
+        payload = _extract_payload(args, kwargs)
+        self._log("debug", f"{self.description} Start", payload, input=payload)
+        return _run_body(self, super(ConditionGate, self).__call__, args, kwargs)
 
     def on_success(self, retval: Any, task_id: str, args: tuple, kwargs: dict) -> None:
         payload = _extract_payload(args, kwargs)
@@ -227,12 +213,43 @@ class EventTask(FlowTask):
         getattr(self.logger, level)(message, extra=extra)
 
 
+def _check_received_condition(task: Any, args: tuple, kwargs: dict) -> None:
+    """Check the condition that came with the message ``task`` is running, if any.
+
+    Only once per message: a task that calls itself comes here again, with other
+    arguments, and that call isn't a step.
+    """
+    request = task.request
+    value = received_condition(request)
+    if value is None or getattr(request, "_celeryflow_checked", False):
+        return
+    request._celeryflow_checked = True
+    condition = decode_condition(value, task.app.conf.accept_content)
+    _check_condition((_extract_payload(args, kwargs),), condition)
+
+
+def _run_body(task: Any, parent: Any, args: tuple, kwargs: dict) -> Any:
+    """Run the task body. ``parent`` is the next ``__call__`` after ours."""
+    # Celery says to call self.run here, not super().__call__:
+    # https://docs.celeryq.dev/en/stable/userguide/application.html#abstract-tasks
+    # These cases still need super().__call__:
+    request = task.request_stack.top
+    if (
+        request is None  # a direct call, task(payload)
+        or request.called_directly  # a direct call that calls itself
+        or getattr(request, "_protected", False)  # a running task that calls itself
+        or parent.__func__ is not Task.__call__  # another class has its own __call__
+    ):
+        return parent(*args, **kwargs)
+    request._protected = 1  # Celery's worker uses this flag the same way
+    return task.run(*args, **kwargs)
+
+
 def _check_condition(args: tuple | list | None, condition: dict[str, Any] | None) -> None:
     """Raise :class:`ConditionFailed` if ``condition`` doesn't match the payload.
 
     The payload is ``args[0]``. A field missing from the payload counts as
-    passing. Shared by ``EventTask.apply_async``, ``EventTask.apply`` and
-    ``EventTask.__call__``.
+    passing.
     """
     if not condition:
         return

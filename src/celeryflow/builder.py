@@ -31,7 +31,7 @@ from celery import Celery, Task, chain, signature
 from celeryflow._flow_result import put_flow_id_in_header
 from celeryflow._header import HEADER, encode_condition
 from celeryflow.exceptions import ConditionHeaderError, FlowDefinitionError
-from celeryflow.tasks import EventTask
+from celeryflow.tasks import ConditionGate, EventTask
 
 
 class FlowBuilder:
@@ -307,6 +307,22 @@ def _build_entry_task():
     return entry_run
 
 
+def require_condition_check(app: Celery, step: Any) -> None:
+    """Refuse a step whose condition nothing would check (#34).
+
+    This happens on a plain ``Celery`` app, where a task needs ``base=EventTask``.
+    A task that isn't registered here may belong to another app, so it can't be
+    judged here. Tasks can be registered after the flow is built, so this runs
+    when the flow runs.
+    """
+    task = app.tasks.get(step.task)
+    if step.options.get("condition") and task is not None and not isinstance(task, ConditionGate):
+        raise FlowDefinitionError(
+            f"step {step.task!r} has a condition, but its task doesn't check conditions. "
+            "Use a CeleryFlow app, or set base=EventTask on the task."
+        )
+
+
 def _put_condition_in_header(app: Celery, step: Any) -> Any:
     """Add a step's ``condition`` to its condition header (#32).
 
@@ -330,6 +346,7 @@ def _put_condition_in_header(app: Celery, step: Any) -> Any:
     condition = step.options.get("condition")
     if not condition:
         return step
+    require_condition_check(app, step)
     task = app.tasks.get(step.task)
     serializer = task.serializer if task is not None else app.conf.task_serializer
     try:
