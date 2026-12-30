@@ -47,6 +47,7 @@ class CeleryFlow(Celery):
         keys = super().__reduce_keys__()
         keys["worker_name"] = keys.pop("main")
         keys["flows"] = self._celeryflow_flows
+        keys["logger"] = self._celeryflow_logger
         return keys
 
     def _install_flows(self, sender: Any = None, **_: Any) -> None:
