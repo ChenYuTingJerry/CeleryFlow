@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A flow step can be a normal Celery task, without `base=EventTask` (#34). A
+  `CeleryFlow` app now adds the condition check to each of its tasks:
+  `@app.task`, `@shared_task` and class based tasks added with
+  `app.register_task()`. Before this, a condition on a task without
+  `base=EventTask` was ignored, and the step ran. **Such a condition now counts,
+  so a flow that ran to the end before can stop with `ConditionFailed`.**
+  - A task with no class of its own (no `base`, and no `task_cls` on the app) is
+    now an `EventTask`. If you use `EventTask.bind_logger()`, these tasks are
+    logged too, with their payload and return value.
+  - A task with its own class keeps its attributes, hooks and logger. It gets
+    only the check. The check is a small class in front of yours, so
+    `type(task)` is now a subclass of your class, also for a class based task.
+  - `condition` is now a reserved option name in `apply_async()` on these tasks.
+  - On a plain `Celery` app you still need `base=EventTask`. A condition on a
+    task without it now stops the flow with `FlowDefinitionError`.
+
 ## [0.2.1] - 2026-12-23
 
 ### Fixed
