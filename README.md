@@ -70,24 +70,24 @@ package.
 ## Quickstart
 
 ```python
-from celeryflow import CeleryFlow, EventTask, FlowBuilder
+from celeryflow import CeleryFlow, FlowBuilder
 
 app = CeleryFlow("my_worker")
 app.conf.update(broker_url="redis://localhost:6379/0",
                 result_backend="redis://localhost:6379/0")
 
 # 1. Write some tasks.
-@app.task(name="order.validate", base=EventTask)
+@app.task(name="order.validate")
 def validate(payload):
     assert "sn" in payload
     return payload
 
-@app.task(name="order.charge", base=EventTask)
+@app.task(name="order.charge")
 def charge(payload):
     payload["charged"] = True
     return payload
 
-@app.task(name="order.notify", base=EventTask)
+@app.task(name="order.notify")
 def notify(payload):
     payload["notified"] = True
     return payload
@@ -212,12 +212,16 @@ The step runs without a check in these cases:
 - The payload isn't a dict, for example because the step before it forgot
   to return the payload and returned `None`
   ([#42](https://github.com/ChenYuTingJerry/CeleryFlow/issues/42)).
-- The task doesn't have `base=EventTask`.
+- The task belongs to another app, and that app is a plain `Celery` app where
+  the task doesn't have `base=EventTask`.
 - The step is a retry. Only the first try is checked, even if the retry uses a
   different payload.
 - The condition is on a `flow:` item
   ([#45](https://github.com/ChenYuTingJerry/CeleryFlow/issues/45)). Put it on
   the first task inside that sub-flow instead.
+
+If you build flows on a plain `Celery` app, set `base=EventTask` on the task
+of each step that has a condition. Without it, the flow stops with `FlowDefinitionError`.
 
 You can't skip one step and carry on with the rest. A `link_error` on the
 flow call does run, but the flow doesn't resume.
@@ -248,7 +252,11 @@ overrides both.
 Each task call logs `Start` (at `DEBUG`), `End` (`INFO`), `Retry`
 (`WARNING`) or `Failed` (`ERROR`). A logger set to `INFO` won't show
 `Start`. The log records carry `task_id`, `process_id`, `parent_id`,
-`task_name`, and a `correlation_id` if the payload has one.
+`task_name`, and a `correlation_id` if the payload has one. They also carry
+the payload and the return value, so think about private data first.
+
+This covers every task on a `CeleryFlow` app, except tasks whose `base` is
+a class of your own that isn't an `EventTask`.
 
 ## Known limits
 
@@ -278,14 +286,14 @@ run `celery beat`. Without it, they stay forever.
 Put big data in your own store and pass its id:
 
 ```python
-@app.task(name="report.build", base=EventTask)
+@app.task(name="report.build")
 def build(payload):
     key = f"reports/{payload['order_id']}"
     storage.save(key, build_report(payload["order_id"]))
     payload["report_key"] = key  # the id, not the report
     return payload
 
-@app.task(name="report.send", base=EventTask)
+@app.task(name="report.send")
 def send(payload):
     send_email(storage.load(payload["report_key"]))
     return payload
@@ -380,9 +388,9 @@ working. One thing can change: the names Celery generates for your tasks
 
 - `CeleryFlow(...)` — a `Celery` subclass. Use it instead of `Celery`.
   Takes a `worker_name` and, apart from task names, behaves the same.
-- `EventTask` — a `Task` subclass. Pass `base=EventTask` to tasks you
-  want in a flow. (You can also use it on every task if you just want
-  the logging.)
+- The condition check, on every task of the app. A task with its own `base`
+  class keeps that class. Other tasks also get the [logging](#logging), which is
+  off until you bind a logger.
 - `FlowBuilder.from_*` — registers an entry task per flow. When that
   entry task runs, it splices the rest of the flow into the chain.
 
@@ -402,13 +410,13 @@ def step_b(payload): ...
 
 ```python
 # after
-from celeryflow import CeleryFlow, EventTask, FlowBuilder
+from celeryflow import CeleryFlow, FlowBuilder
 app = CeleryFlow("my_worker", broker="redis://...")
 
-@app.task(name="step_a", base=EventTask)
+@app.task(name="step_a")
 def step_a(payload): ...
 
-@app.task(name="step_b", base=EventTask)
+@app.task(name="step_b")
 def step_b(payload): ...
 
 FlowBuilder.from_dict(app, {
