@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - On a plain `Celery` app you still need `base=EventTask`. A condition on a
     task without it now stops the flow with `FlowDefinitionError`.
 
+### Fixed
+
+- `CeleryFlow(logger=...)` now sets the logger for that app only (#58). Before
+  this, two apps in one process shared the logger of the last one created. The
+  app's logger now wins over `EventTask.bind_logger()`, which is the default for
+  apps without one.
+
 ## [0.2.1] - 2026-12-23
 
 ### Fixed

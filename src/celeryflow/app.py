@@ -35,6 +35,7 @@ class CeleryFlow(Celery):
         **kwargs: Any,
     ) -> None:
         self.worker_name = worker_name
+        self._celeryflow_logger = logger
         # Flows built on this app, by name. Carried through pickling so a
         # spawned pool child can register them on its rebuilt copy.
         self._celeryflow_flows: dict[str, list[Any]] = dict(flows or {})
@@ -44,8 +45,6 @@ class CeleryFlow(Celery):
             self.on_after_finalize.connect(self._install_flows, weak=False)
         if config_obj is not None:
             self.config_from_object(config_obj)
-        if logger is not None:
-            EventTask.bind_logger(logger)
 
     def __reduce_keys__(self) -> dict[str, Any]:
         # Celery pickles an app as ``cls(**__reduce_keys__())``. A pool that
@@ -54,6 +53,7 @@ class CeleryFlow(Celery):
         keys = super().__reduce_keys__()
         keys["worker_name"] = keys.pop("main")
         keys["flows"] = self._celeryflow_flows
+        keys["logger"] = self._celeryflow_logger
         return keys
 
     def _install_flows(self, sender: Any = None, **_: Any) -> None:

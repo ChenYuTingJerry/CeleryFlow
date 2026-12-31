@@ -9,6 +9,7 @@ same flows as the app it was made from, and no other app's.
 """
 from __future__ import annotations
 
+import logging
 import os
 import pickle
 import subprocess
@@ -40,6 +41,21 @@ def test_app_survives_pickling(eager_app):
     assert copy is not eager_app
     assert copy.worker_name == copy.main == "test_worker"
     assert copy.conf.broker_url == "memory://"
+
+
+def test_rebuilt_app_logs_task_lifecycle(caplog, monkeypatch):
+    monkeypatch.setattr(EventTask, "logger", None)
+    logger = logging.getLogger("celeryflow.spawn")
+    with CeleryFlow("spawn_worker", logger=logger) as app, _rebuild(app) as rebuilt:
+
+        @rebuilt.task(name="spawn.echo", base=EventTask, shared=False)
+        def echo(payload):
+            return payload
+
+        with caplog.at_level(logging.INFO, logger=logger.name):
+            echo.on_success({}, "task-id", ({},), {})
+
+    assert any(r.name == logger.name and r.task_name == "spawn.echo" for r in caplog.records)
 
 
 def test_rebuilt_app_has_the_flows(eager_app):

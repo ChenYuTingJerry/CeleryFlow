@@ -7,7 +7,7 @@ import pytest
 from celery import Task, current_task
 from celery.app import trace
 
-from celeryflow import EventTask
+from celeryflow import CeleryFlow, EventTask
 from celeryflow.exceptions import ConditionFailed
 
 
@@ -41,6 +41,60 @@ class TestEventTaskCondition:
 
 
 class TestEventTaskLogging:
+    def test_each_app_uses_its_own_logger(self, caplog, monkeypatch):
+        monkeypatch.setattr(EventTask, "logger", None)
+        with (
+            CeleryFlow("one", logger=logging.getLogger("celeryflow.one")) as one,
+            CeleryFlow("two", logger=logging.getLogger("celeryflow.two")) as two,
+            CeleryFlow("quiet") as quiet,
+        ):
+            for app in (one, two, quiet):
+                app.conf.update(
+                    broker_url="memory://",
+                    result_backend="cache+memory://",
+                )
+
+            @one.task(name="one.echo", base=EventTask, shared=False)
+            def echo_one(payload):
+                return payload
+
+            @two.task(name="two.echo", base=EventTask, shared=False)
+            def echo_two(payload):
+                return payload
+
+            @quiet.task(name="quiet.echo", base=EventTask, shared=False)
+            def echo_quiet(payload):
+                return payload
+
+            with caplog.at_level(logging.DEBUG, logger="celeryflow"):
+                for task in (echo_one, echo_two, echo_quiet):
+                    assert task.apply(args=({},)).get() == {}
+
+        assert {(r.task_name, r.name) for r in caplog.records if r.name.startswith("celeryflow")} == {
+            ("one.echo", "celeryflow.one"),
+            ("two.echo", "celeryflow.two"),
+        }
+
+    def test_task_logger_can_override_app_logger(self, caplog, monkeypatch):
+        monkeypatch.setattr(EventTask, "logger", None)
+
+        class LoggedTask(EventTask):
+            logger = logging.getLogger("celeryflow.task")
+
+        with CeleryFlow("one", logger=logging.getLogger("celeryflow.app")) as app:
+            app.conf.update(broker_url="memory://", result_backend="cache+memory://")
+
+            @app.task(name="one.echo", base=LoggedTask, shared=False)
+            def echo(payload):
+                return payload
+
+            with caplog.at_level(logging.DEBUG, logger="celeryflow"):
+                assert echo.apply(args=({},)).get() == {}
+
+        assert {r.name for r in caplog.records if r.name.startswith("celeryflow")} == {
+            "celeryflow.task"
+        }
+
     def test_bind_logger_records_lifecycle(self, eager_app, caplog):
         EventTask.bind_logger(logging.getLogger("celeryflow.test"))
         try:

@@ -240,10 +240,14 @@ register_operator("$startswith",
 
 ```python
 import logging
-from celeryflow import EventTask
+from celeryflow import CeleryFlow
 
-EventTask.bind_logger(logging.getLogger("orders"))
+app = CeleryFlow("orders", logger=logging.getLogger("orders"))
 ```
+
+An app's logger applies only to its tasks. `EventTask.bind_logger(...)` sets a
+default for tasks without an app logger, and assigning a task's `logger`
+overrides both.
 
 Each task call logs `Start` (at `DEBUG`), `End` (`INFO`), `Retry`
 (`WARNING`) or `Failed` (`ERROR`). A logger set to `INFO` won't show
