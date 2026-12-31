@@ -221,7 +221,12 @@ class EventTask(ConditionGate, FlowTask):
                 extra[k] = json.dumps(v, ensure_ascii=False, cls=CeleryFlowJSONEncoder)
             except (TypeError, ValueError):
                 extra[k] = repr(v)
-        getattr(logger, level)(message, extra=extra)
+        try:
+            getattr(logger, level)(message, extra=extra)
+        except Exception:
+            # A record factory can already own a field such as task_id, or a
+            # handler can fail. Neither should change the task's outcome.
+            return
 
 
 def _check_received_condition(task: Any, args: tuple, kwargs: dict) -> None:
