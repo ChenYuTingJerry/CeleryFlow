@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A logging error, such as a log record factory already setting `task_id`,
+  no longer fails a task or masks its original error (#57).
 - `CeleryFlow(logger=...)` now sets the logger for that app only (#58). Before
   this, two apps in one process shared the logger of the last one created. The
   app's logger now wins over `EventTask.bind_logger()`, which is the default for

@@ -111,6 +111,44 @@ class TestEventTaskLogging:
         finally:
             EventTask.logger = None
 
+    def test_log_record_with_task_id_does_not_break_task(self, eager_app, monkeypatch, caplog):
+        factory = logging.getLogRecordFactory()
+
+        def with_task_id(*args, **kwargs):
+            record = factory(*args, **kwargs)
+            record.task_id = "from-factory"
+            return record
+
+        logger = logging.getLogger("celeryflow.collision")
+        monkeypatch.setattr(EventTask, "logger", logger)
+
+        @eager_app.task(name="log.collision", base=EventTask)
+        def echo(payload):
+            return payload
+
+        logging.setLogRecordFactory(with_task_id)
+        try:
+            with caplog.at_level(logging.DEBUG, logger=logger.name):
+                assert echo.apply(args=({"n": 3},)).get() == {"n": 3}
+        finally:
+            logging.setLogRecordFactory(factory)
+
+    def test_broken_handler_does_not_hide_task_error(self, eager_app, monkeypatch):
+        logger = logging.getLogger("celeryflow.broken")
+        monkeypatch.setattr(EventTask, "logger", logger)
+
+        def broken(*args, **kwargs):
+            raise OSError("log unavailable")
+
+        monkeypatch.setattr(logger, "error", broken)
+
+        @eager_app.task(name="log.failure", base=EventTask)
+        def fail(payload):
+            raise ValueError("task error")
+
+        with pytest.raises(ValueError, match="task error"):
+            fail.apply(args=({},), throw=False).get()
+
     def test_no_logger_is_silent(self, eager_app, caplog):
         EventTask.logger = None
 
